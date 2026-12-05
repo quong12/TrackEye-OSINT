@@ -1,0 +1,8 @@
+requests>=2.31
+pillow>=10.0
+sherlock-project>=0.15
+holehe>=1.61
+maigret>=0.4.4
+phonenumbers>=8.13
+numpy>=1.26
+pygame>=2.5

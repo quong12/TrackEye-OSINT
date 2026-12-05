@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TrackEye OSINT</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%23000'/%3E%3Cpath d='M6 32 Q32 8 58 32 Q32 56 6 32Z' fill='none' stroke='%23fff' stroke-width='3'/%3E%3Ccircle cx='32' cy='32' r='9' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ============================================================ BOOT -->
+<div id="boot">
+  <div class="boot-eye"><img class="eye-img" alt="" draggable="false"></div>
+  <pre id="boot-log"></pre>
+  <div id="boot-enter">click anywhere or press <b>Enter</b></div>
+</div>
+
+<!-- ============================================================ HEADER -->
+<header id="top">
+  <a class="brand" data-go="home">
+    <span class="brand-word">Track<span>Eye</span></span>
+    <span class="brand-tag">OSINT</span>
+  </a>
+  <nav id="nav">
+    <a data-go="username">Username</a>
+    <a data-go="person">Person</a>
+    <a data-go="email">Email</a>
+    <a data-go="phone">Phone</a>
+    <a data-go="crypto">Wallet</a>
+    <a data-go="photo">Photo</a>
+    <a data-go="domain">Domain</a>
+    <a data-go="ip">IP</a>
+    <a data-go="dorks">Dorks</a>
+    <a data-go="framework">Framework</a>
+    <a data-go="case" class="nav-case">Case <i id="case-count">0</i></a>
+  </nav>
+  <button class="pill ghost" id="settings-btn" title="Search API keys">Settings</button>
+  <button class="pill" id="export-btn">Export report</button>
+  <div class="corner-eye" title="It watches. Click to blink."><img class="eye-img" alt="" draggable="false"></div>
+</header>
+
+<main id="views">
+
+<!-- ============================================================ HOME -->
+<section class="view" id="view-home">
+  <div class="hero">
+    <h1 class="hero-title">The internet<br>never forgets.</h1>
+    <div class="hero-row">
+      <p class="hero-sub">
+        <span>Type a username, a full name, an email, a phone number, a wallet, a domain or an IP.</span>
+        <b>TrackEye picks the right tools and maps everything it finds.</b>
+      </p>
+      <form class="omni" id="omni">
+        <div class="field">
+          <input id="omni-input" autocomplete="off" spellcheck="false" placeholder="Target">
+          <span class="detect" id="omni-detect"></span>
+          <button type="submit">Investigate</button>
+        </div>
+        <small>Public sources only. Everything runs on this computer.</small>
+      </form>
+    </div>
+  </div>
+  <canvas id="cloud"></canvas>
+  <div class="steps">
+    <p class="steps-lead">An open-source intelligence workstation that collects a digital footprint, links the pieces together and writes the report for you.</p>
+    <div class="steps-grid">
+      <div><i>1</i><h3>Collect</h3><p>Maigret and Sherlock check a username on <b data-stat="maigret_sites">3000+</b> websites and read the profiles they find. Holehe tests an email on <b data-stat="holehe_sites">100+</b> more. Breaches, archives, blockchains and directories do the rest.</p></div>
+      <div><i>2</i><h3>Correlate</h3><p>Every finding lands on the case graph. Click a node to pivot: a username found in an email becomes the next search.</p></div>
+      <div><i>3</i><h3>Report</h3><p>Every finding is saved in a case file with its source and date. Export it as a clean HTML report, full or redacted, ready to hand in.</p></div>
+    </div>
+  </div>
+  <footer class="foot">
+    <span>TrackEye OSINT <em data-stat="version"></em></span>
+    <span data-stat="engine"></span>
+    <span>Investigate only what you are allowed to. Public data, legal use.</span>
+  </footer>
+</section>
+
+<!-- ============================================================ MODULES (filled from app.js) -->
+<template id="tpl-module">
+  <div class="mod-hero">
+    <div class="mod-index"></div>
+    <h1 class="mod-title"></h1>
+    <div class="hero-row">
+      <p class="hero-sub"><span class="sub-a"></span><b class="sub-b"></b></p>
+      <form class="omni run-form">
+        <div class="field">
+          <input autocomplete="off" spellcheck="false">
+          <button type="submit" class="run-btn"></button>
+        </div>
+        <small class="run-note"></small>
+      </form>
+    </div>
+  </div>
+  <div class="stats">
+    <div><b class="st-found">0</b><span class="st-found-l">found</span></div>
+    <div><b class="st-done">0</b><span class="st-done-l">checked</span></div>
+    <div><b class="st-time">0.0</b><span>seconds</span></div>
+    <div class="st-state"><span class="dot"></span><span class="st-state-t">idle</span></div>
+  </div>
+  <div class="progress"><div class="bar"></div></div>
+  <div class="work">
+    <div class="term">
+      <div class="term-head"><span class="term-path"></span><span class="term-cursor"></span></div>
+      <div class="term-body"></div>
+    </div>
+    <div class="results"><div class="empty">Results appear here as they come in.</div></div>
+  </div>
+</template>
+
+<section class="view module" id="view-username"></section>
+<section class="view module" id="view-person"></section>
+<section class="view module" id="view-email"></section>
+<section class="view module" id="view-phone"></section>
+<section class="view module" id="view-crypto"></section>
+<section class="view module" id="view-photo"></section>
+<section class="view module" id="view-domain"></section>
+<section class="view module" id="view-ip"></section>
+<section class="view module" id="view-dorks"></section>
+
+<!-- ============================================================ FRAMEWORK -->
+<section class="view" id="view-framework">
+  <div class="mod-hero compact">
+    <div class="mod-index">10 / THE TOOLBOX</div>
+    <h1 class="mod-title">Framework.</h1>
+    <p class="hero-sub"><span>Every branch is a family of techniques. Click a category to open it, click a tool to launch it.</span><b>A dot marks the tools built into TrackEye.</b></p>
+  </div>
+  <div class="fw-wrap"><svg id="fw"></svg></div>
+</section>
+
+<!-- ============================================================ CASE -->
+<section class="view" id="view-case">
+  <canvas id="graph"></canvas>
+  <div class="case-ui">
+    <div class="case-head">
+      <div class="mod-index">11 / CASE FILE</div>
+      <h1 class="case-title">Case.</h1>
+      <div class="case-pick">
+        <select id="case-select" title="Current case: every scan is saved into it"></select>
+        <button class="chip" id="case-new">+ New case</button>
+      </div>
+      <p class="case-sub" id="case-sub">Nothing yet. Run a scan, every finding lands here.</p>
+    </div>
+    <div class="legend" id="legend"></div>
+    <div class="case-actions">
+      <button class="pill" id="case-fit">Recenter</button>
+      <button class="pill" id="case-dossier">Dossier</button>
+    </div>
+  </div>
+  <aside class="inspector" id="inspector"></aside>
+  <aside class="dossier" id="dossier" aria-label="Case file as a list"></aside>
+</section>
+
+</main>
+
+<div id="settings" class="modal">
+  <form class="modal-box" id="settings-form">
+    <button type="button" class="x">×</button>
+    <div class="mod-index">SETTINGS / NETWORK & SOURCES</div>
+    <h2>Settings.</h2>
+    <p>Google, Bing and DuckDuckGo block automated searches, so without a key the web parts (mentions, dorks, person search) mostly come back empty and open in your browser instead. One free key fixes that. Keys stay on this computer in <code>~/.trackeye-osint/config.json</code>.</p>
+    <label><span>Brave Search API <a data-ext="https://api-dashboard.search.brave.com/register">free key · 2000 queries / month ↗</a></span>
+      <input id="k-brave" autocomplete="off" spellcheck="false" placeholder="BSA…"></label>
+    <label><span>Serper.dev (Google results) <a data-ext="https://serper.dev/signup">free key · 2500 queries ↗</a></span>
+      <input id="k-serper" autocomplete="off" spellcheck="false" placeholder="key"></label>
+    <label class="toggle"><input type="checkbox" id="k-remote"> <b>Load remote images and map tiles automatically</b>
+      <small>Off: avatars, screenshots and maps stay as a button until you click them (loading them tells the hosting server what you look at).</small></label>
+    <label class="toggle"><input type="checkbox" id="k-sensitive"> <b>Sensitive sources</b>
+      <small>Breach and infostealer indexes (LeakCheck, Hudson Rock) and Holehe account probes. Off by default: they touch leaked data or third-party login forms. Only names of leaks are ever shown, never passwords. Use them only where you have a legitimate reason.</small></label>
+    <div class="modal-actions"><button class="pill" type="submit">Save</button></div>
+  </form>
+</div>
+
+<div id="export" class="modal">
+  <form class="modal-box" id="export-form">
+    <button type="button" class="x">×</button>
+    <div class="mod-index">EXPORT / CASE REPORT</div>
+    <h2>Export.</h2>
+    <p>The report lists observed facts, open hypotheses, your decisions, attachments (with their SHA-256) and the full chronology, each line with its source and date. It is built on this computer, runs no script and loads nothing from the internet.</p>
+    <label class="toggle"><input type="checkbox" name="redact" value="contacts"> <b>Hide emails and phone numbers</b><small>Replaced by [email] / [phone].</small></label>
+    <label class="toggle"><input type="checkbox" name="redact" value="identities"> <b>Hide names of people</b><small>Person elements and name fields become [name].</small></label>
+    <label class="toggle"><input type="checkbox" name="redact" value="urls"> <b>Hide links</b><small>Only the website's name is kept.</small></label>
+    <label class="toggle"><input type="checkbox" name="redact" value="amounts"> <b>Hide amounts</b><small>Crypto and money amounts become [amount].</small></label>
+    <label class="toggle"><input type="checkbox" name="redact" value="files"> <b>Hide file names</b><small>The SHA-256 stays, so the file can still be matched.</small></label>
+    <p class="dim" id="export-note">Nothing ticked: full report + complete JSON export of the case (re-importable).</p>
+    <div class="modal-actions"><button class="pill" type="submit">Export</button></div>
+  </form>
+</div>
+
+<div id="toast"></div>
+<div class="grain"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="fx.js"></script>
+<script src="graph.js"></script>
+<script src="framework.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
