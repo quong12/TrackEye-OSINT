@@ -42,7 +42,7 @@ python osint.py --no-window    serveur seul, l'adresse s'affiche dans le termina
 | **IP** | géolocalisation, fournisseur, propriétaire du réseau, DNS inverse | ip-api.com, RDAP |
 | **Dorks** | lance toutes les requêtes avancées (profils, signalements d'arnaque, documents, contacts, pastebins) et range les résultats par catégorie | moteur de recherche (voir plus bas) |
 | **Framework** | arbre des outils OSINT, dont une branche **Report a scam** (police norvégienne, Økokrim, Pharos, IC3, Action Fraud, Chainabuse) | — |
-| **Case** | graphe du dossier courant (cliquer sur un nœud montre sa provenance ou relance une recherche) et vue **Dossier** en liste | — |
+| **Case** | graphe du dossier courant (cliquer sur un nœud montre sa provenance ou relance une recherche), vue **Dossier** en liste, et case **Brain** : le dossier en cerveau 3D (cibles au centre, un lobe par type de trouvaille, on le fait tourner à la souris) | — |
 
 La fiche **Identity** en haut des résultats regroupe tout ce qui a été trouvé par champ. Une valeur vue sur plusieurs sites est mise en évidence (×2, ×3…) : c'est la plus fiable.
 
@@ -56,7 +56,8 @@ Chaque scan est enregistré au fur et à mesure dans le **dossier courant** (sé
 - **Relations orientées** (cible → trouvaille), avec les observations qui les justifient. Dans **Dossier**, on peut les confirmer ou les rejeter : une raison est toujours demandée et reste dans la chronologie.
 - **Pièces jointes** : *Attach a file* garde l'original intact, identifié par son SHA-256 (deux fichiers du même nom restent distincts). Les photos analysées y sont ajoutées automatiquement.
 - **Notes** et **chronologie** complète du dossier.
-- **Export report** : rapport HTML (faits observés, hypothèses ouvertes, décisions, pièces jointes, chronologie) + export JSON complet, ré-importable sans perte (*Import a case export*). Une version **expurgée** masque au choix emails/téléphones, noms, liens, montants et noms de fichiers (sans JSON, pour qu'elle ne passe pas pour complète).
+- **Export report** : rapport HTML (faits observés, hypothèses ouvertes, décisions, pièces jointes, chronologie) + **archive `.zip`** du dossier avec les fichiers originaux. Sur un autre ordinateur, *Import a case export* recrée le dossier et vérifie chaque fichier par son SHA-256 (une archive modifiée est refusée).
+- **Version expurgée** : masque au choix emails/téléphones, noms, liens, montants et noms de fichiers. Elle ne contient jamais l'image du graphe (ses libellés ne sont pas masqués), ni l'archive. Avec « noms masqués », les notes, les raisons des décisions et le nom du dossier sont retirés en entier : un nom tapé librement ne peut pas être détecté de façon fiable. Le bouton **Preview** montre exactement ce qui sera exporté.
 - L'ancien dossier gardé dans le navigateur est proposé à l'import une seule fois, dans un dossier séparé marqué *legacy*.
 
 ## Clé de recherche web (gratuite, fortement conseillée)
@@ -80,9 +81,9 @@ Les clés restent sur l'ordinateur, dans `~/.trackeye-osint/config.json`.
 
 - **Serveur local verrouillé** : il n'écoute que sur 127.0.0.1, refuse tout nom d'hôte étranger (protection contre le DNS rebinding) et exige un cookie de session tiré au hasard à chaque lancement pour toutes les routes de données. Les autres sites web ne peuvent donc pas l'interroger, et les requêtes d'écriture venant d'une autre origine sont refusées.
 - **Sources sensibles désactivées par défaut** (Settings) : index de fuites et d'infostealers, sondes Holehe, test des adresses mail devinées. À activer seulement avec une raison légitime. Même activées, l'appli n'affiche jamais de mot de passe.
-- **Ce qui part sur Internet est visible et choisi** : le module Domain ne visite le site que si on coche *visit the site* (le site voit alors votre IP). Les avatars, captures et cartes restent des boutons tant qu'on ne les charge pas, sauf réglage contraire. Une photo n'est plus envoyée à un service de géocodage. Plus de polices ni d'icônes chargées depuis Google.
-- **Résultats honnêtes** : « ✓ » veut dire que la page de profil a été lue, pas qu'on sait qui tient le compte. Les candidats de Person sont des **pistes** classées, pas des identifications. Une valeur ne compte comme vue deux fois que si deux sites différents l'affichent. Une source bloquée ou limitée est signalée comme « INCOMPLETE » au lieu de passer pour un résultat vide.
-- **Crypto exacte** : montants en entiers par actif (2 USDT et 1 ETH ne sont jamais additionnés), identifiants de transaction complets, étiquettes d'explorateur présentées comme telles et pas comme le propriétaire.
+- **Ce qui part sur Internet est visible et choisi** : le module Domain ne visite le site que si on coche *visit the site* (le site voit alors votre IP). Les avatars, captures et cartes restent des boutons tant qu'on ne les charge pas, sauf réglage contraire. Une photo n'est plus envoyée à un service de géocodage. Plus de polices ni d'icônes chargées depuis Google. La bibliothèque de cartes (Leaflet) n'est chargée qu'au moment d'afficher une carte : depuis `osint_app/web/vendor/leaflet/` si on y place `leaflet.js` et `leaflet.css` (fonctionnement 100 % local), sinon depuis unpkg, vérifiée par son empreinte.
+- **Résultats honnêtes** : « ✓ » veut dire que la page de profil a été lue, pas qu'on sait qui tient le compte. Deux moteurs qui trouvent la même page ne comptent pas comme une confirmation (même adresse, même test) : seul le pseudo lu sur la page confirme. Les candidats de Person sont des **pistes** classées, pas des identifications. Une valeur ne compte comme vue deux fois que si deux sites différents l'affichent. Une source bloquée ou limitée est signalée comme « INCOMPLETE » au lieu de passer pour un résultat vide.
+- **Crypto exacte** : montants en entiers par actif, un jeton étant identifié par son réseau et l'adresse complète de son contrat (deux jetons au même symbole ne sont jamais additionnés), identifiants de transaction complets, étiquettes d'explorateur présentées comme telles et pas comme le propriétaire.
 - **Rapports inertes** : générés par le serveur à partir des données du dossier, sans aucun script ni chargement distant, noms uniques. Ils ne s'ouvrent que si on le demande.
 
 Tests (hors réseau, bibliothèque standard) :

@@ -131,15 +131,29 @@ AMOUNT_RE = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?\s*(?:BTC|ETH|USDT|USDC|T
 class Redactor:
     """Removes what the reader of a shared report does not need. Applied to every string of the report."""
 
-    def __init__(self, opts, file_names=()) -> None:
+    FREE = "[free text hidden]"
+
+    def __init__(self, opts, file_names=(), people=()) -> None:
         self.on = {o for o in (opts or []) if o in REDACT_OPTIONS}
         # file names also appear inside observations and the chronology
         self.names = sorted({n for n in file_names if n}, key=len, reverse=True) if "files" in self.on else []
+        # names of people known to the case, and each of their words, are removed from every line
+        words = set()
+        if "identities" in self.on:
+            for p in people:
+                p = str(p or "").strip()
+                if len(p) >= 2:
+                    words.add(p)
+                    words.update(w for w in re.split(r"[\s,;·()]+", p) if len(w) >= 3)
+        self.people = (re.compile(r"(?<!\w)(" + "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True))
+                                  + r")(?!\w)", re.I) if words else None)
 
     def text(self, v) -> str:
         s = "" if v is None else str(v)
         for n in self.names:
             s = s.replace(n, "[file]")
+        if self.people:
+            s = self.people.sub("[name]", s)
         if "contacts" in self.on:
             s = PHONE_RE.sub("[phone]", EMAIL_RE.sub("[email]", s))
         if "urls" in self.on:
@@ -164,6 +178,11 @@ class Redactor:
             return "[name]"
         return self.text(value)
 
+    def free(self, v) -> str:
+        """Text typed by a person (notes, reasons, case name): any name could be in it and no rule can find
+        them all, so it is left out entirely when names are hidden."""
+        return self.FREE if "identities" in self.on else self.text(v)
+
     def link(self, url) -> str:
         return _e(self.text(url)) if "urls" in self.on else _link(url)
 
@@ -178,7 +197,10 @@ def _table(head, rows, empty="Nothing.") -> str:
 def render_dossier(d: dict, redact=None, snapshot: str = "", when: str = "") -> str:
     """The case report: observed facts, open hypotheses, decisions, attachments and chronology, each with
     where it came from. `redact` lists what to hide (see REDACT_OPTIONS)."""
-    R = Redactor(redact, [f["name"] for f in d["files"]] + [o["label"] for o in d["objects"] if o["kind"] == "file"])
+    people = [o["label"] for o in d["objects"] if o["kind"] == "person"] + [o["value"] for o in d["objects"] if o["kind"] == "person"]
+    people += [o["value"] for o in d["observations"] if re.search(r"name|nom", str(o.get("field", "")), re.I)]
+    R = Redactor(redact, [f["name"] for f in d["files"]] + [o["label"] for o in d["objects"] if o["kind"] == "file"],
+                 people)
     objs ={o["key"]: o for o in d["objects"]}
     name = lambda key: R.obj(objs.get(key, {"label": key}))            # noqa: E731
     obs = d["observations"]
@@ -202,8 +224,8 @@ def render_dossier(d: dict, redact=None, snapshot: str = "", when: str = "") -> 
     def rel_rows(items):
         rows = []
         for r in items:
-            why = "<br>".join(f"{_e(R.text(n['text']))} <span class=t2>{_e(n['utc'])}</span>" for n in notes_for.get(r["id"], []))
-            rows.append(f"<tr><td>{_e(name(r['src']))}</td><td>{_e(r['type'])} →</td><td>{_e(name(r['dst']))}</td>"
+            why = "<br>".join(f"{_e(R.free(n['text']))} <span class=t2>{_e(n['utc'])}</span>" for n in notes_for.get(r["id"], []))
+            rows.append(f"<tr><td>{_e(name(r['src']))}</td><td>{_e(R.text(r['type']))} →</td><td>{_e(name(r['dst']))}</td>"
                         f"<td>{len(r['evidence'])}</td><td>{why}</td></tr>")
         return rows
 
@@ -218,8 +240,8 @@ def render_dossier(d: dict, redact=None, snapshot: str = "", when: str = "") -> 
              f"<td>{_e(f['mime'])}</td><td class=t2>{_e(f['sha256'])}</td><td class=t2>{_e(f['imported_utc'])}</td></tr>"
              for f in d["files"]]
     notes = [f"<tr><td class=t2>{_e(n['utc'])}</td><td>{_e(name(n['object'])) if n.get('object') else ''}</td>"
-             f"<td>{_e(R.text(n['text']))}</td></tr>" for n in d["notes"] if not n.get("relation_id")]
-    events = [f"<tr><td class=t2>{_e(e['utc'])}</td><td>{_e(e['kind'])}</td><td>{_e(R.text(e['text']))}</td></tr>"
+             f"<td>{_e(R.free(n['text']))}</td></tr>" for n in d["notes"] if not n.get("relation_id")]
+    events = [f"<tr><td class=t2>{_e(e['utc'])}</td><td>{_e(e['kind'])}</td><td>{_e(R.free(e['text']) if e['kind'] in ('note', 'decision', 'case') else R.text(e['text']))}</td></tr>"
               for e in d["events"]]
     targets = [o for o in d["objects"] if o["target"]]
     img = _png(snapshot)
@@ -273,7 +295,7 @@ a{{color:#5bd8ff;text-decoration:none}}
 @media print{{body{{background:#fff;color:#000}}td,th,.dim{{color:#000!important}}a{{color:#000}}img{{filter:invert(1) hue-rotate(180deg)}}}}
 </style></head><body><div class="wrap">
 <div class="top"><span>TrackEye OSINT · case report</span><span>{_e(when)}</span></div>
-<h1>{_e(R.text(case['name']))}</h1>
+<h1>{_e("Case report" if "identities" in R.on else R.text(case['name']))}</h1>
 <p class="lead">Targets: {", ".join(_e(R.obj(t)) for t in targets) or "none"}</p>
 <div class="warn">Collected automatically from public sources; each line says where and when it was seen. Scores,
 explorer labels and name matches are indications, not identifications. {_e(redacted)}</div>
@@ -286,13 +308,18 @@ explorer labels and name matches are indications, not identifications. {_e(redac
 </div></body></html>"""
 
 
-def save_dossier(folder: str, d: dict, redact=None, snapshot: str = "") -> str:
-    """Writes case_<time>_<random>.html (+ .json, the complete dossier, only when nothing is redacted:
-    a redacted JSON would look like evidence while missing parts of it)."""
+def save_dossier(folder: str, d: dict, redact=None, snapshot: str = "", archive=None) -> str:
+    """Writes case_<time>_<random>.html and, only when nothing is redacted, the complete case:
+    archive(path) writes case_<...>.zip (dossier + original files), else a bare .json is written.
+    A redacted copy of the data would look like evidence while missing parts of it."""
     os.makedirs(folder, exist_ok=True)
     name = f"case_{time.strftime('%Y-%m-%d_%H%M%S')}_{secrets.token_hex(3)}"
     when = time.strftime("%Y-%m-%d %H:%M:%S %Z")
-    if not Redactor(redact).on:
+    if Redactor(redact).on:
+        snapshot = ""                  # the graph picture shows every label unredacted: never in a redacted report
+    elif archive:
+        archive(os.path.join(folder, name + ".zip"))
+    else:
         _atomic_write(os.path.join(folder, name + ".json"), json.dumps(d, indent=2, ensure_ascii=False))
     _atomic_write(os.path.join(folder, name + ".html"), render_dossier(d, redact, snapshot, when))
     return name

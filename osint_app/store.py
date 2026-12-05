@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -25,6 +26,7 @@ import secrets
 import sqlite3
 import threading
 import time
+import zipfile
 from typing import Iterator, Optional
 
 HOME = os.path.join(os.path.expanduser("~"), ".trackeye-osint")
@@ -374,15 +376,7 @@ class Store:
         if len(data) > MAX_FILE:
             raise ValueError("file too large")
         sha = hashlib.sha256(data).hexdigest()
-        path = self.blob_path(sha)
-        if not os.path.isfile(path):
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            tmp = f"{path}.{secrets.token_hex(4)}.tmp"
-            with open(tmp, "wb") as fh:
-                fh.write(data)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp, path)
+        self._put_blob(sha, data)
         name = os.path.basename(_s(name, 200).replace("\\", "/")) or "file"
         mime = _s(mime, 100) if re.fullmatch(r"[\w.+-]+/[\w.+-]+", _s(mime, 100)) else "application/octet-stream"
         with self.tx() as c:
@@ -466,6 +460,65 @@ class Store:
             x.pop("case_id", None)
         return {"format": FORMAT, "schema": SCHEMA_VERSION, "case": case, "objects": objects, "observations": obs,
                 "relations": rels, "notes": notes, "files": files, "events": events, "extracts": extracts}
+
+    # -- archives: the case and its original files, to move it to another computer ------------------
+    def write_archive(self, case_id: str, path: str) -> None:
+        """A zip with dossier.json and files/<sha256> for every attachment. The hash of each file is in the
+        dossier, so the receiver can check nothing was changed."""
+        d = self.dossier(case_id)
+        tmp = f"{path}.{secrets.token_hex(4)}.tmp"
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("dossier.json", json.dumps(d, indent=2, ensure_ascii=False))
+            missing = []
+            for f in d["files"]:
+                blob = self.blob_path(f["sha256"])
+                if os.path.isfile(blob):
+                    z.write(blob, f"files/{f['sha256']}")
+                else:
+                    missing.append(f["sha256"])
+            z.writestr("README.txt", "TrackEye OSINT case archive.\ndossier.json: the case (every observation with its "
+                       "source and date).\nfiles/<sha256>: original attachments, named by their SHA-256.\n"
+                       + (f"Missing on the exporting computer: {', '.join(missing)}\n" if missing else ""))
+        os.replace(tmp, path)
+
+    def import_archive(self, data: bytes, name: str = "") -> str:
+        """Opens an archive made by write_archive into a new case. Every file is checked against its
+        SHA-256 before it is kept; sizes are checked before anything is decompressed."""
+        try:
+            z = zipfile.ZipFile(io.BytesIO(data))
+        except zipfile.BadZipFile:
+            raise ValueError("not a zip archive")
+        with z:
+            infos = {i.filename: i for i in z.infolist()}
+            if "dossier.json" not in infos or infos["dossier.json"].file_size > 64 * 1024 * 1024:
+                raise ValueError("not a TrackEye case archive")
+            if sum(i.file_size for i in infos.values()) > 2 * 1024 * 1024 * 1024:
+                raise ValueError("archive too large once unpacked")
+            try:
+                d = json.loads(z.read("dossier.json"))
+            except ValueError:
+                raise ValueError("dossier.json is not valid JSON")
+            for fname, info in infos.items():
+                m = re.fullmatch(r"files/([0-9a-f]{64})", fname)
+                if not m or info.file_size > MAX_FILE:
+                    continue
+                content = z.read(info)
+                if hashlib.sha256(content).hexdigest() != m.group(1):
+                    raise ValueError(f"file {m.group(1)[:16]}… does not match its SHA-256: archive altered or damaged")
+                self._put_blob(m.group(1), content)
+        return self.import_dossier(d, name)
+
+    def _put_blob(self, sha: str, data: bytes) -> None:
+        path = self.blob_path(sha)
+        if os.path.isfile(path):
+            return
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f"{path}.{secrets.token_hex(4)}.tmp"
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
 
     # -- import --------------------------------------------------------------------------------------
     def import_dossier(self, d: dict, name: str = "") -> str:

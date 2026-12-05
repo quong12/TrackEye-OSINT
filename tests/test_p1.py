@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import http.client
+import io
 import json
 import os
 import re
@@ -194,6 +195,91 @@ class Dossier(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(out, n2 + ".json")))
         finally:
             shutil.rmtree(out, ignore_errors=True)
+
+
+class AuditFixes(unittest.TestCase):
+    """Second audit: redaction of free text, token identity in crypto sums, moving a case between computers."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.st = store.Store(os.path.join(self.dir, "a"))
+
+    def tearDown(self):
+        self.st.close()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_hidden_names_cover_notes_and_chronology(self):
+        cid = self.st.create_case("Enquête Jean Dupont")
+        scan(self.st, cid, "person", "Jean Dupont", [
+            {"type": "hit", "kind": "person", "label": "Jean Dupont", "meta": {"from": "web"}},
+            {"type": "hit", "kind": "username", "label": "jdupont", "meta": {}}])
+        self.st.add_note(cid, "Sa sœur Marcel Truchot a payé")             # a name nothing else knows
+        rid = self.st.dossier(cid)["relations"][0]["id"]
+        self.st.decide(cid, rid, "confirmed", "Marcel Truchot l'a reconnu")
+        html_ = report.render_dossier(self.st.dossier(cid), ["identities"], "", "now")
+        for secret in ("Marcel", "Truchot", "Jean", "Dupont"):
+            self.assertNotIn(secret, html_, secret)
+        self.assertIn("[free text hidden]", html_)
+
+    def test_redacted_report_never_embeds_the_graph(self):
+        import base64
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.new("RGB", (2, 2)).save(buf, "PNG")
+        png = buf.getvalue()
+        snap = "data:image/png;base64," + base64.b64encode(png).decode()
+        cid = self.st.create_case("A")
+        out = os.path.join(self.dir, "out")
+        full = report.save_dossier(out, self.st.dossier(cid), [], snap)
+        red = report.save_dossier(out, self.st.dossier(cid), ["identities"], snap)
+        self.assertIn("<img", open(os.path.join(out, full + ".html"), encoding="utf-8").read())
+        self.assertNotIn("<img", open(os.path.join(out, red + ".html"), encoding="utf-8").read())
+
+    def test_same_symbol_same_prefix_tokens_are_not_added(self):
+        from osint_app.scans import crypto
+        a = "0x1234567890aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        b = "0x1234567890bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        f = crypto.Flows()
+        f.add("0xC", "in", 2, f"Base:{a}", 0, display=crypto.token_name("TEST", a))
+        f.add("0xC", "in", 7, f"Base:{b}", 0, display=crypto.token_name("TEST", b))
+        job = []
+
+        class J:
+            def __getattr__(self, n):
+                return lambda *x, **k: job.append((n, x, k))
+        f.report(J(), "Base", "0xME")
+        row = next(e for e in job if e[0] == "table")[1][1][0][1]
+        self.assertIn("in 2 TEST", row)
+        self.assertIn("in 7 TEST", row)
+        self.assertNotIn("9", row)
+
+    def test_archive_moves_a_case_with_its_originals(self):
+        cid = self.st.create_case("A")
+        scan(self.st, cid, "username", "jdoe", HITS)
+        sha = self.st.add_file(cid, b"original screenshot bytes", "chat.png")["sha256"]
+        path = os.path.join(self.dir, "case.zip")
+        self.st.write_archive(cid, path)
+        other = store.Store(os.path.join(self.dir, "fresh"))              # another computer: empty storage
+        try:
+            new = other.import_archive(open(path, "rb").read())
+            self.assertEqual(other.read_file(new, sha)[0], b"original screenshot bytes")
+            self.assertEqual(len(other.dossier(new)["relations"]), len(self.st.dossier(cid)["relations"]))
+            self.assertNotIn("not on this computer", other.dossier(new)["events"][-1]["text"])
+        finally:
+            other.close()
+
+    def test_altered_archive_is_refused(self):
+        import zipfile
+        cid = self.st.create_case("A")
+        sha = self.st.add_file(cid, b"real", "x.txt")["sha256"]
+        path = os.path.join(self.dir, "case.zip")
+        self.st.write_archive(cid, path)
+        bad = os.path.join(self.dir, "bad.zip")
+        with zipfile.ZipFile(path) as src, zipfile.ZipFile(bad, "w") as dst:
+            for i in src.infolist():
+                dst.writestr(i, b"fake" if i.filename == f"files/{sha}" else src.read(i))
+        with self.assertRaises(ValueError):
+            store.Store(os.path.join(self.dir, "fresh2")).import_archive(open(bad, "rb").read())
 
 
 class CaseApi(unittest.TestCase):

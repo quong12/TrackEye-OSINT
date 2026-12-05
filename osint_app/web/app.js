@@ -481,21 +481,45 @@ function addLinks(st, title, items) {
   b.appendChild(box);
 }
 
+/* The map library is only fetched when a map is actually shown (nothing remote at start-up), from a local
+   copy in web/vendor/leaflet/ if there is one, else from unpkg pinned by its hash (SRI). */
+let leafletReady;
+function loadLeaflet() {
+  if (window.L) return Promise.resolve();
+  if (leafletReady) return leafletReady;
+  const add = (base) => new Promise((ok, ko) => {
+    const css = Object.assign(document.createElement("link"), { rel: "stylesheet", href: base + "leaflet.css" });
+    const js = Object.assign(document.createElement("script"), { src: base + "leaflet.js" });
+    if (base.startsWith("https:")) {
+      css.integrity = "sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="; css.crossOrigin = "";
+      js.integrity = "sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="; js.crossOrigin = "";
+    }
+    js.onload = ok; js.onerror = () => { css.remove(); js.remove(); ko(); };
+    document.head.append(css, js);
+  });
+  leafletReady = add("vendor/leaflet/").catch(() => add("https://unpkg.com/leaflet@1.9.4/dist/"))
+    .catch(() => { leafletReady = null; throw new Error("map library unavailable"); });
+  return leafletReady;
+}
+
 function addMap(st, ev) {
   const b = block(st, "map", "Map", ev.precision === "city" ? "provider estimate (city level)" : "coordinates from the file");
   (st.mapQueue = st.mapQueue || []).push(ev);
-  if (!window.L) { b.appendChild(h("div", "caption", `${ev.lat}, ${ev.lon} — ${ev.label} (map library not loaded)`)); return; }
+  const show = () => {
+    const q = st.mapQueue; st.mapQueue = [];
+    loadLeaflet().then(() => q.forEach((e) => drawMap(st, b, e)))
+      .catch(() => q.forEach((e) => b.appendChild(h("div", "caption", `${e.lat}, ${e.lon} — ${e.label} (map library could not be loaded)`))));
+  };
   if (!st.map && !Remote.on) {
     if (!st.mapBtn) {
-      st.mapBtn = h("button", "chip remote-load", "show the map  ↓  (loads tiles from Esri: they see the area)");
-      st.mapBtn.addEventListener("click", () => { const q = st.mapQueue; st.mapQueue = []; st.mapBtn.remove(); st.mapBtn = null; st.mapForced = true; q.forEach((e) => drawMap(st, b, e)); });
+      st.mapBtn = h("button", "chip remote-load", "show the map  ↓  (loads the map library and Esri tiles: they see the area)");
+      st.mapBtn.addEventListener("click", () => { st.mapBtn.remove(); st.mapBtn = null; st.mapForced = true; show(); });
       b.appendChild(st.mapBtn);
       b.appendChild(h("div", "caption", `${ev.lat.toFixed(5)}, ${ev.lon.toFixed(5)}  —  ${ev.label}`));
     }
     return;
   }
-  st.mapQueue = [];
-  drawMap(st, b, ev);
+  show();
 }
 function drawMap(st, b, ev) {
   if (!st.map) {
@@ -944,14 +968,20 @@ fileInput.addEventListener("change", async () => {
   fileInput.value = "";
   await Cases.reload(true);
 });
-const importInput = Object.assign(document.createElement("input"), { type: "file", accept: ".json,application/json" });
+const importInput = Object.assign(document.createElement("input"), { type: "file", accept: ".zip,.json" });
 importInput.addEventListener("change", async () => {
   const f = importInput.files[0];
   importInput.value = "";
   if (!f) return;
-  let dossier;
-  try { dossier = JSON.parse(await f.text()); } catch (e) { return FX.toast("Not a JSON file"); }
-  const r = await post("/api/cases/import", { dossier });
+  let r;
+  if (/\.zip$/i.test(f.name)) {                         // case + original files, each checked by its SHA-256
+    r = await fetch("/api/cases/import-archive", { method: "POST", body: f,
+      headers: { "Content-Type": "application/octet-stream" } }).then((x) => x.json());
+  } else {
+    let dossier;
+    try { dossier = JSON.parse(await f.text()); } catch (e) { return FX.toast("Not a JSON file"); }
+    r = await post("/api/cases/import", { dossier });
+  }
   if (r.error) return FX.toast(r.error);
   await Cases.open(r.id);
   renderDossier();
@@ -972,21 +1002,31 @@ function exportReport() {
 }
 function initExport() {
   const m = $("#export"), form = $("#export-form");
-  m.addEventListener("click", (e) => { if (e.target === m || e.target.closest(".x")) m.classList.remove("on"); });
-  addEventListener("keydown", (e) => { if (e.key === "Escape") m.classList.remove("on"); });
+  m.addEventListener("click", (e) => { if (e.target === m || e.target.closest(".x")) m.classList.remove("on", "wide"); });
+  addEventListener("keydown", (e) => { if (e.key === "Escape") m.classList.remove("on", "wide"); });
+  const picked = () => $$("input[name=redact]:checked", form).map((x) => x.value);
+  const frame = $("#export-preview");
+  const preview = async () => {                       // the exact report, in a sandboxed frame (no script runs)
+    m.classList.add("wide");
+    const r = await fetch(`/api/cases/${Cases.id}/preview?redact=${encodeURIComponent(picked().join(","))}`);
+    frame.srcdoc = r.ok ? await r.text() : "<p style='color:#fff'>Preview unavailable</p>";
+  };
+  $("#export-preview-btn").addEventListener("click", preview);
   form.addEventListener("change", () => {
-    const n = $$("input[name=redact]:checked", form).length;
-    $("#export-note").textContent = n ? "Redacted report (HTML only: a redacted JSON would look complete while it is not)."
-                                      : "Nothing ticked: full report + complete JSON export of the case (re-importable).";
+    $("#export-note").textContent = picked().length
+      ? "Redacted report: HTML only, without the graph picture (it shows every label) and without the archive (it would look complete while it is not)."
+      : "Nothing ticked: full report with the graph + an archive of the case with its original files (re-importable).";
+    if (m.classList.contains("wide")) preview();
   });
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const redact = $$("input[name=redact]:checked", form).map((x) => x.value);
-    const r = await post(`/api/cases/${Cases.id}/export`, { redact, snapshot: GraphView.snapshot() });
+    const redact = picked();
+    const r = await post(`/api/cases/${Cases.id}/export`, { redact, snapshot: redact.length ? "" : GraphView.snapshot() });
     if (!r.ok) return FX.toast(`Export failed: ${r.error}`);
-    m.classList.remove("on");
+    m.classList.remove("on", "wide");
+    frame.removeAttribute("srcdoc");
     // the HTML is built by the server from the saved case, works offline and runs no script
-    if (confirm(`Report saved:\n${r.folder}\n${r.name}.html${r.json ? " (+ .json)" : ""}\n\nOpen it now?`)) post("/api/report/open", { name: r.name });
+    if (confirm(`Report saved:\n${r.folder}\n${r.name}.html${r.archive ? `\n${r.archive}` : ""}\n\nOpen it now?`)) post("/api/report/open", { name: r.name });
   });
 }
 
@@ -1122,6 +1162,16 @@ initExport();
 $("#export-btn").addEventListener("click", exportReport);
 $("#case-fit").addEventListener("click", () => GraphView.fit());
 $("#case-dossier").addEventListener("click", () => toggleDossier());
+{
+  const box = $("#case-brain");
+  try { box.checked = localStorage.getItem("trackeye.brain") === "1"; } catch (e) { /* fine */ }
+  GraphView.brain(box.checked);
+  box.addEventListener("change", () => {
+    GraphView.brain(box.checked);
+    try { localStorage.setItem("trackeye.brain", box.checked ? "1" : "0"); } catch (e) { /* fine */ }
+    if (box.checked) { toggleDossier(false); FX.toast("Brain: drag to turn it, scroll to zoom, click a node"); }
+  });
+}
 GraphView.init($("#graph"), inspect);
 Framework.init($("#fw"), openExternal);
 FX.cloud($("#cloud"));

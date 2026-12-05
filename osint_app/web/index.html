@@ -5,7 +5,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TrackEye OSINT</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%23000'/%3E%3Cpath d='M6 32 Q32 8 58 32 Q32 56 6 32Z' fill='none' stroke='%23fff' stroke-width='3'/%3E%3Ccircle cx='32' cy='32' r='9' fill='%23fff'/%3E%3C/svg%3E">
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -147,6 +146,7 @@
     <div class="case-actions">
       <button class="pill" id="case-fit">Recenter</button>
       <button class="pill" id="case-dossier">Dossier</button>
+      <label class="pill brain-toggle" title="Show the case as a 3D brain"><input type="checkbox" id="case-brain"> Brain</label>
     </div>
   </div>
   <aside class="inspector" id="inspector"></aside>
@@ -180,19 +180,19 @@
     <h2>Export.</h2>
     <p>The report lists observed facts, open hypotheses, your decisions, attachments (with their SHA-256) and the full chronology, each line with its source and date. It is built on this computer, runs no script and loads nothing from the internet.</p>
     <label class="toggle"><input type="checkbox" name="redact" value="contacts"> <b>Hide emails and phone numbers</b><small>Replaced by [email] / [phone].</small></label>
-    <label class="toggle"><input type="checkbox" name="redact" value="identities"> <b>Hide names of people</b><small>Person elements and name fields become [name].</small></label>
+    <label class="toggle"><input type="checkbox" name="redact" value="identities"> <b>Hide names of people</b><small>Names known to the case become [name]. Notes, decision reasons and the case name are left out entirely: a name typed in free text cannot be detected reliably.</small></label>
     <label class="toggle"><input type="checkbox" name="redact" value="urls"> <b>Hide links</b><small>Only the website's name is kept.</small></label>
     <label class="toggle"><input type="checkbox" name="redact" value="amounts"> <b>Hide amounts</b><small>Crypto and money amounts become [amount].</small></label>
     <label class="toggle"><input type="checkbox" name="redact" value="files"> <b>Hide file names</b><small>The SHA-256 stays, so the file can still be matched.</small></label>
-    <p class="dim" id="export-note">Nothing ticked: full report + complete JSON export of the case (re-importable).</p>
-    <div class="modal-actions"><button class="pill" type="submit">Export</button></div>
+    <p class="dim" id="export-note">Nothing ticked: full report with the graph + an archive of the case with its original files (re-importable).</p>
+    <iframe id="export-preview" title="Report preview" sandbox></iframe>
+    <div class="modal-actions"><button class="pill ghost" type="button" id="export-preview-btn">Preview</button><button class="pill" type="submit">Export</button></div>
   </form>
 </div>
 
 <div id="toast"></div>
 <div class="grain"></div>
 
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="fx.js"></script>
 <script src="graph.js"></script>
 <script src="framework.js"></script>

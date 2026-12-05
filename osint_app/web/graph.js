@@ -239,17 +239,155 @@ const GraphView = (() => {
     c.restore();
   }
 
+
+  /* ------------------------------------------------------------------ brain mode
+     The same case drawn as a 3D brain: a point-cloud cortex that turns slowly, targets glowing at the
+     core, each kind of finding in its own lobe, links as arcs through the inside with signals running
+     along them. Drag to turn it, wheel to zoom, click a node as usual. */
+  const B = { on: false, yaw: 1.1, pitch: -0.28, zoom: 1, pts: null, slot: new Map(), used: new Set(), turn: null, idle: 0 };
+  const LOBE = { username: [0, .55, .75], account: [0, .3, .92], link: [0, .95, .25], email: [0, .92, -.12],
+    domain: [0, .78, -.5], subdomain: [0, .78, -.5], ip: [0, .55, -.72], phone: [1, -.05, .4], person: [1, .1, .7],
+    location: [1, -.3, .05], org: [1, -.2, -.35], wallet: [0, .12, -1], file: [0, -.15, -1], device: [0, -.3, -.9] };
+  function rng(seed) { return () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; }; }
+  function hash(str) { let x = 2166136261; for (let i = 0; i < str.length; i++) { x ^= str.charCodeAt(i); x = Math.imul(x, 16777619); } return x >>> 0; }
+  function buildBrain() {
+    const r = rng(11), P = [];
+    const dir = () => { const z = r() * 2 - 1, a = r() * Math.PI * 2, q = Math.sqrt(1 - z * z); return [q * Math.cos(a), z, q * Math.sin(a)]; };
+    for (const side of [-1, 1]) {                       // two hemispheres, flat inside, folded surface
+      for (let i = 0; i < 2600; i++) {
+        let [ux, uy, uz] = dir();
+        if (ux * side < -0.3) ux = -0.3 * side + (ux + 0.3 * side) * 0.12;
+        const fold = 1 + 0.055 * Math.sin(9 * uy + 6 * uz + side) * Math.sin(8 * ux + 5 * uy) + 0.03 * Math.sin(19 * uz + 4 * uy);
+        let x = side * 0.37 + ux * 0.45 * fold, y = 0.14 + uy * 0.6 * fold, z = uz * 0.98 * fold;
+        if (y < -0.2 && z < -0.25) y = -0.2 + (y + 0.2) * 0.3;              // room for the cerebellum
+        P.push(x, y, z, 0);
+      }
+    }
+    for (let i = 0; i < 900; i++) {                     // cerebellum, finely striped
+      const [ux, uy, uz] = dir(), f = 1 + 0.05 * Math.sin(40 * uy);
+      P.push(ux * 0.52 * f, -0.48 + uy * 0.2 * f, -0.62 + uz * 0.3 * f, 1);
+    }
+    for (let i = 0; i < 260; i++) {                     // brainstem
+      const t = r(), a = r() * Math.PI * 2;
+      P.push(Math.cos(a) * 0.11, -0.3 - t * 0.7, -0.28 - t * 0.14 + Math.sin(a) * 0.11, 2);
+    }
+    B.pts = new Float32Array(P);
+  }
+  function slot(n) {                                   // where a node sits in the brain, stable for its id
+    if (B.slot.has(n.id)) return B.slot.get(n.id);
+    let pos;
+    if (n.target) {
+      const k = [...B.slot.values()].filter((p) => p.core).length;
+      pos = { x: Math.cos(k * 2.4) * 0.12 * Math.min(k, 1), y: 0.08 + 0.05 * Math.sin(k), z: 0.05 + Math.sin(k * 2.4) * 0.12 * Math.min(k, 1), core: true };
+    } else {
+      const h0 = hash(n.id), L = LOBE[n.kind] || [0, 1, 0];
+      let dx = L[0] ? (h0 & 1 ? 1 : -1) : 0, dy = L[1], dz = L[2];
+      const len = Math.hypot(dx, dy, dz) || 1; dx /= len; dy /= len; dz /= len;
+      const P = B.pts, N = 5200;                         // cortex points only
+      for (const need of [0.9, 0.8, 0.65, 0.4, -2]) {
+        for (let j = 0; j < N && !pos; j++) {
+          const i = (h0 + j * 7919) % N;
+          if (B.used.has(i)) continue;
+          const x = P[i * 4], y = P[i * 4 + 1] - 0.14, z = P[i * 4 + 2], l = Math.hypot(x, y, z) || 1;
+          if ((x * dx + y * dy + z * dz) / l >= need) { B.used.add(i); pos = { x: P[i * 4] * 1.03, y: P[i * 4 + 1] * 1.03, z: P[i * 4 + 2] * 1.03 }; }
+        }
+        if (pos) break;
+      }
+      pos = pos || { x: 0, y: 0.6, z: 0 };
+    }
+    B.slot.set(n.id, pos);
+    return pos;
+  }
+  function proj(x, y, z, W, H) {
+    const cy = Math.cos(B.yaw), sy = Math.sin(B.yaw), cp = Math.cos(B.pitch), sp = Math.sin(B.pitch);
+    const X = x * cy + z * sy, Z0 = -x * sy + z * cy;
+    const Y = y * cp - Z0 * sp, Z = y * sp + Z0 * cp;
+    const S = Math.min(W, H) * 0.4 * B.zoom, k = 3.2 / (3.2 + Z), side = Math.min(380, W * 0.25) / 2;
+    return [W / 2 + side + X * S * k, H / 2 - Y * S * k, Z, k];
+  }
+  function drawBrain(c, W, H, t, opts = {}) {
+    if (!B.pts) buildBrain();
+    if (!B.turn && t - B.idle > 1500) B.yaw += 0.0022;
+    c.fillStyle = "#000";
+    c.fillRect(0, 0, W, H);
+    const P = B.pts;
+    c.fillStyle = "#fff";
+    for (let i = 0; i < P.length; i += 4) {           // the cortex: nearer points brighter
+      const [sx, sy, z, k] = proj(P[i], P[i + 1], P[i + 2], W, H);
+      c.globalAlpha = Math.max(0.06, Math.min(0.8, 0.42 - z * 0.45)) * (P[i + 3] === 2 ? 0.6 : 1);
+      const d = 2.1 * k;
+      c.fillRect(sx - d / 2, sy - d / 2, d, d);
+    }
+    c.globalAlpha = 1;
+    const list = [...Case.nodes.values()].filter((n) => !hidden.has(n.kind));
+    list.forEach((n) => { const p = slot(n); const [x, y, z, k] = proj(p.x, p.y, p.z, W, H); n._b = { x, y, z, k }; });
+    const focus = opts.focus || null;
+    const near = focus ? new Set([focus.id, ...Case.neighbours(focus.id)]) : null;
+    // links: arcs through the inside, a signal running along each
+    c.lineWidth = 1;
+    let pulses = 0;
+    for (const e of Case.edges) {
+      const [ia, ib] = e.split("|");
+      const a = Case.nodes.get(ia), b = Case.nodes.get(ib);
+      if (!a || !b || !a._b || !b._b || hidden.has(a.kind) || hidden.has(b.kind)) continue;
+      const pa = slot(a), pb = slot(b);
+      const [cx, cy] = proj((pa.x + pb.x) * 0.3, (pa.y + pb.y) * 0.3 + 0.05, (pa.z + pb.z) * 0.3, W, H);
+      const lit = near && near.has(a.id) && near.has(b.id);
+      const col = (KINDS[b.kind] || KINDS.account).color;
+      c.strokeStyle = lit ? "rgba(255,255,255,0.7)" : near ? "rgba(255,255,255,0.03)" : col + "30";
+      c.beginPath(); c.moveTo(a._b.x, a._b.y); c.quadraticCurveTo(cx, cy, b._b.x, b._b.y); c.stroke();
+      if (pulses++ < 400 && (!near || lit)) {
+        const u = ((t * 0.00035 + (hash(e) % 1000) / 1000) % 1), v = 1 - u;
+        const px = v * v * a._b.x + 2 * v * u * cx + u * u * b._b.x, py = v * v * a._b.y + 2 * v * u * cy + u * u * b._b.y;
+        c.fillStyle = col; c.globalAlpha = 0.9 * Math.sin(u * Math.PI);
+        c.beginPath(); c.arc(px, py, 1.6, 0, 7); c.fill(); c.globalAlpha = 1;
+      }
+    }
+    // nodes, far to near
+    c.globalCompositeOperation = "lighter";
+    list.sort((p, q) => q._b.z - p._b.z);
+    for (const n of list) {
+      const col = (KINDS[n.kind] || KINDS.account).color, r = radius(n) * n._b.k * Math.sqrt(B.zoom) * 1.15, { x, y } = n._b;
+      c.globalAlpha = (near && !near.has(n.id) ? 0.12 : 1) * Math.max(0.35, Math.min(1, 0.85 - n._b.z * 0.4));
+      const g = c.createRadialGradient(x, y, 0, x, y, r * (n.target ? 6 : 3.5));
+      g.addColorStop(0, col + (n.target ? "aa" : "55")); g.addColorStop(1, col + "00");
+      c.fillStyle = g; c.beginPath(); c.arc(x, y, r * (n.target ? 6 : 3.5), 0, 7); c.fill();
+      c.fillStyle = col; c.beginPath(); c.arc(x, y, r, 0, 7); c.fill();
+      const age = (t - n.born) / 1000;
+      if (age < 1.6) { c.strokeStyle = col; c.globalAlpha = (1 - age / 1.6) * 0.9; c.beginPath(); c.arc(x, y, r + age * 30, 0, 7); c.stroke(); }
+    }
+    c.globalAlpha = 1;
+    c.globalCompositeOperation = "source-over";
+    c.textBaseline = "middle";
+    for (const n of list) {
+      const show = n.target || n === hover || n === selected || (near && near.has(n.id)) || (!near && list.length < 40 && n.pivot);
+      if (!show) continue;
+      c.font = `${n.target ? 400 : 300} ${n.target ? 15 : 12}px "Segoe UI", Inter, sans-serif`;
+      c.fillStyle = n.target ? "#fff" : "rgba(255,255,255,0.85)";
+      const label = n.label.length > 34 ? n.label.slice(0, 33) + "…" : n.label;
+      c.fillText(label, n._b.x + radius(n) * n._b.k + 8, n._b.y);
+    }
+  }
+
   function frame(t) {
     if (visible) {
-      tick();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      draw(ctx, w, h, cam, t, { focus: hover || selected });
+      if (B.on) drawBrain(ctx, w, h, t, { focus: hover || selected });
+      else { tick(); draw(ctx, w, h, cam, t, { focus: hover || selected }); }
     }
     requestAnimationFrame(frame);
   }
 
   function toWorld(px, py) { return { x: (px - w / 2) / cam.k - cam.x, y: (py - h / 2) / cam.k - cam.y }; }
   function pick(px, py) {
+    if (B.on) {                                         // the nearest node under the pointer, front first
+      let best = null, bz = Infinity;
+      for (const n of Case.nodes.values()) {
+        if (hidden.has(n.kind) || !n._b) continue;
+        if (Math.hypot(n._b.x - px, n._b.y - py) < radius(n) * n._b.k + 9 && n._b.z < bz) { best = n; bz = n._b.z; }
+      }
+      return best;
+    }
     const p = toWorld(px, py);
     let best = null, bd = Infinity;
     for (const n of Case.nodes.values()) {
@@ -291,7 +429,13 @@ const GraphView = (() => {
     addEventListener("resize", () => visible && resize());
     el.addEventListener("mousemove", (e) => {
       const r = el.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
-      if (drag) {
+      if (B.turn) {
+        B.yaw = B.turn.yaw + (e.clientX - B.turn.x) * 0.006;
+        B.pitch = Math.max(-1.3, Math.min(1.3, B.turn.pitch + (e.clientY - B.turn.y) * 0.006));
+        B.turn.moved = B.turn.moved || Math.hypot(e.clientX - B.turn.x, e.clientY - B.turn.y) > 4;
+      } else if (drag && B.on) {
+        drag.moved = drag.moved || Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4;
+      } else if (drag) {
         const p = toWorld(px, py);
         drag.node.x = p.x; drag.node.y = p.y; drag.moved = true; alpha = Math.max(alpha, 0.3);
       } else if (pan) {
@@ -304,11 +448,13 @@ const GraphView = (() => {
     el.addEventListener("mousedown", (e) => {
       const r = el.getBoundingClientRect();
       const n = pick(e.clientX - r.left, e.clientY - r.top);
-      if (n) drag = { node: n, moved: false };
+      if (n) drag = { node: n, moved: false, x: e.clientX, y: e.clientY };
+      else if (B.on) B.turn = { x: e.clientX, y: e.clientY, yaw: B.yaw, pitch: B.pitch, moved: false };
       else pan = { x: e.clientX, y: e.clientY, cx: cam.x, cy: cam.y, moved: false };
       el.classList.add("drag");
     });
     addEventListener("mouseup", (e) => {
+      if (B.turn) { if (!B.turn.moved) { selected = null; onSelect(null); } B.turn = null; B.idle = performance.now(); }
       if (drag && !drag.moved) { selected = drag.node; onSelect(selected); }
       else if (pan && Math.hypot(e.clientX - pan.x, e.clientY - pan.y) < 4) { selected = null; onSelect(null); }
       drag = pan = null;
@@ -316,13 +462,20 @@ const GraphView = (() => {
     });
     el.addEventListener("wheel", (e) => {
       e.preventDefault();
+      if (B.on) { B.zoom = Math.min(3.5, Math.max(0.4, B.zoom * Math.exp(-e.deltaY * 0.0012))); return; }
       const r = el.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
       const before = toWorld(px, py);
       cam.k = Math.min(4, Math.max(0.12, cam.k * Math.exp(-e.deltaY * 0.0012)));
       const after = toWorld(px, py);
       cam.x += after.x - before.x; cam.y += after.y - before.y;
     }, { passive: false });
-    Case.on(() => { ensurePositions(); alpha = Math.max(alpha, 0.7); });
+    Case.on((what) => {
+      ensurePositions(); alpha = Math.max(alpha, 0.7);
+      if (what === "replace" || what === "remove") {     // another case or fewer nodes: free the brain's slots
+        const keep = new Set(Case.nodes.keys());
+        if ([...B.slot.keys()].some((k) => !keep.has(k))) { B.slot.clear(); B.used.clear(); }
+      }
+    });
     ensurePositions();
     requestAnimationFrame(frame);
   }
@@ -344,6 +497,8 @@ const GraphView = (() => {
 
   return {
     init, show, fit, snapshot,
+    brain(on) { B.on = !!on; hover = null; if (on) { B.zoom = 1; B.idle = 0; } },
+    get brainOn() { return B.on; },
     select(n) { selected = n; },
     toggleKind(k) { hidden.has(k) ? hidden.delete(k) : hidden.add(k); alpha = 0.5; return !hidden.has(k); },
     isHidden: (k) => hidden.has(k),

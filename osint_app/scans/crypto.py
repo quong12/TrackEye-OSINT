@@ -76,6 +76,12 @@ def fmt(raw: int, decimals: int) -> str:
     return f"{sign}{whole:,}" + (f".{frac_s}" if frac_s else "")
 
 
+def token_name(symbol, contract: str) -> str:
+    """Display only: symbol + both ends of the contract address."""
+    c = contract or "?"
+    return f"{symbol or '?'} ({c[:6]}…{c[-4:]})" if len(c) > 12 else f"{symbol or '?'} ({c})"
+
+
 class Flows:
     """Counterparties of one wallet on one chain. Amounts are kept per asset, in integer base units:
     2 USDT and 1 ETH are never added together."""
@@ -83,12 +89,15 @@ class Flows:
     def __init__(self) -> None:
         self.p: dict = {}
 
-    def add(self, other: str, direction: str, raw: int, asset: str, decimals: int, label: str = "", tx: str = "") -> None:
+    def add(self, other: str, direction: str, raw: int, asset: str, decimals: int, label: str = "", tx: str = "",
+            display: str = "") -> None:
+        """asset is the identity used for sums (chain + full contract address for tokens); display is only
+        how it is shown. Two tokens with the same symbol and a similar address are never added together."""
         if not other:
             return
         c = self.p.setdefault(other, {"in": 0, "out": 0, "assets": {}, "label": "", "txs": []})
         c[direction] += 1
-        a = c["assets"].setdefault(asset, {"in": 0, "out": 0, "dec": int(decimals)})
+        a = c["assets"].setdefault(asset, {"in": 0, "out": 0, "dec": int(decimals), "name": display or asset})
         a[direction] += int(raw)
         c["label"] = c["label"] or label
         if tx and len(c["txs"]) < 5:
@@ -100,11 +109,17 @@ class Flows:
             return
         ranked = sorted(self.p.items(), key=lambda kv: -(kv[1]["in"] + kv[1]["out"]))
         rows, labelled = [], []
+        names: dict = {}
+        for c in self.p.values():
+            for key, v in c["assets"].items():
+                names.setdefault(v["name"], set()).add(key)
+        # a short name shared by two different assets is not enough: show the full identity then
+        shown = lambda key, v: v["name"] if len(names[v["name"]]) == 1 else f"{v['name']} [{key}]"   # noqa: E731
         for addr, c in ranked[:40]:
             arrow = "←" if c["in"] and not c["out"] else "→" if c["out"] and not c["in"] else "⇄"
             sums = "  ·  ".join(
                 " ".join(x for x in (f"in {fmt(v['in'], v['dec'])}" if v["in"] else "",
-                                     f"out {fmt(v['out'], v['dec'])}" if v["out"] else "") if x) + f" {asset}"
+                                     f"out {fmt(v['out'], v['dec'])}" if v["out"] else "") if x) + f" {shown(asset, v)}"
                 for asset, v in c["assets"].items() if v["in"] or v["out"])
             rows.append([f"{arrow} {addr}", f"{c['in']} in / {c['out']} out  ·  {sums or 'no value moved'}"
                                             + (f"  ·  explorer label: {c['label']}" if c["label"] else "")])
@@ -212,12 +227,13 @@ def evm(job: Job, a: str) -> None:
                 total = it.get("total") or {}
                 dec = int(total.get("decimals") if total.get("decimals") is not None else tokn.get("decimals") or 0)
                 raw = int(total.get("value") or 0)
-                asset = f"{tokn.get('symbol') or '?'} ({(tokn.get('address_hash') or tokn.get('address') or '')[:10]}…)"
+                contract = tokn.get("address_hash") or tokn.get("address") or ""
+                key, asset = f"{chain}:{contract.lower()}", token_name(tokn.get("symbol"), contract)
                 frm, to = it.get("from") or {}, it.get("to") or {}
                 txh = it.get("transaction_hash") or it.get("tx_hash") or ""
                 out = (frm.get("hash") or "").lower() == a.lower()
                 other = to if out else frm
-                flows.add(other.get("hash"), "out" if out else "in", raw, asset, dec, lab(other), txh)
+                flows.add(other.get("hash"), "out" if out else "in", raw, key, dec, lab(other), txh, asset)
                 rows.append([_day(it.get("timestamp")) + " UTC", f"{'→' if out else '←'} {fmt(raw, dec)} {asset}  "
                              f"{'to' if out else 'from'} {other.get('hash', '')}  ·  tx {txh}"])
         except Exception as error:
@@ -273,10 +289,11 @@ def trx(job: Job, a: str) -> None:
             info = it.get("token_info") or {}
             dec = int(info.get("decimals") if info.get("decimals") is not None else 0)
             raw = int(it.get("value") or 0)
-            asset = f"{info.get('symbol') or '?'} ({(info.get('address') or '')[:10]}…)"
+            contract = info.get("address") or ""
+            key, asset = f"TRON:{contract}", token_name(info.get("symbol"), contract)
             out = it.get("from") == a
             other = it.get("to") if out else it.get("from")
-            flows.add(other, "out" if out else "in", raw, asset, dec, tx=it.get("transaction_id") or "")
+            flows.add(other, "out" if out else "in", raw, key, dec, tx=it.get("transaction_id") or "", display=asset)
             rows.append([_day(it.get("block_timestamp")) + " UTC", f"{'→' if out else '←'} {fmt(raw, dec)} {asset}  "
                          f"{'to' if out else 'from'} {other}  ·  tx {it.get('transaction_id') or ''}"])
     except Exception as error:

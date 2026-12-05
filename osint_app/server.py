@@ -129,6 +129,8 @@ class Handler(BaseHTTPRequestHandler):
     def _limit(self, path: str) -> int:
         if re.fullmatch(r"/api/cases/c_[0-9a-f]{12}/files", path):
             return store.MAX_FILE
+        if path == "/api/cases/import-archive":
+            return 512 * 1024 * 1024
         if path in ("/api/cases/import", "/api/cases/import-legacy") or re.fullmatch(r"/api/cases/c_[0-9a-f]{12}/export", path):
             return 16 * 1024 * 1024
         return LIMITS.get(path, DEFAULT_LIMIT)
@@ -144,6 +146,8 @@ class Handler(BaseHTTPRequestHandler):
         if n < 0:
             raise HttpError(400, "bad Content-Length")
         if n > self._limit(path):
+            if n <= self._limit(path) + 1024 * 1024:     # read a small excess so the client sees the 413
+                self.rfile.read(n)                      # instead of a reset connection
             raise HttpError(413, "request too large")
         return self.rfile.read(n) if n else b""
 
@@ -205,7 +209,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise HttpError(404, "not found")
                 return self._send(200, item[0], item[1], {"Content-Security-Policy": "default-src 'none'; sandbox"})
             if path.startswith("/api/cases"):
-                return self._cases_get(path)
+                return self._cases_get(path, parse_qs(url.query))
             if path.startswith("/api/"):
                 raise HttpError(404, "not found")
             return self._static(path)
@@ -334,8 +338,14 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(404, "no such case")
         return v
 
-    def _cases_get(self, path: str) -> None:
+    def _cases_get(self, path: str, query: dict) -> None:
         st = store.get()
+        m = re.fullmatch(r"/api/cases/(c_[0-9a-f]{12})/preview", path)
+        if m:                                            # exactly what the export will contain, shown in a frame
+            redact = [x for x in (query.get("redact", [""])[0]).split(",") if x]
+            body = report.render_dossier(st.dossier(m.group(1)), redact, "", "preview").encode()
+            return self._send(200, body, "text/html; charset=utf-8",
+                              {"Content-Security-Policy": f"sandbox; {report.CSP}; frame-ancestors 'self'"})
         if path == "/api/cases":
             return self._json({"cases": st.list_cases()})
         m = re.fullmatch(r"/api/cases/(c_[0-9a-f]{12})", path)
@@ -358,6 +368,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/cases/import":
             d = self._json_body(path)
             return self._json({"id": st.import_dossier(d.get("dossier"), str(d.get("name", "")))})
+        if path == "/api/cases/import-archive":
+            ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if ctype != "application/octet-stream":
+                raise HttpError(415, "expected application/octet-stream")
+            return self._json({"id": st.import_archive(self._body(path))})
         if path == "/api/cases/import-legacy":
             d = self._json_body(path)
             old = d.get("case")
@@ -394,8 +409,11 @@ class Handler(BaseHTTPRequestHandler):
             st.remove_object(cid, str(d.get("key", "")))
         elif action == "export":
             redact = d.get("redact") if isinstance(d.get("redact"), list) else []
-            name = report.save_dossier(REPORTS, st.dossier(cid), [str(x) for x in redact], d.get("snapshot"))
-            return self._json({"ok": True, "name": name, "folder": REPORTS, "json": not report.Redactor(redact).on})
+            redact = [str(x) for x in redact]
+            name = report.save_dossier(REPORTS, st.dossier(cid), redact, d.get("snapshot"),
+                                       archive=lambda p: st.write_archive(cid, p))
+            full = not report.Redactor(redact).on
+            return self._json({"ok": True, "name": name, "folder": REPORTS, "archive": f"{name}.zip" if full else ""})
         else:
             raise HttpError(404, "not found")
         return self._json({"ok": True})

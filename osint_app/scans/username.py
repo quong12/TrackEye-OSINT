@@ -332,13 +332,18 @@ def run_sherlock(run: Run, timeout: int) -> None:
         pass
 
 
+VERIFY_MAX = 400
+
+
 def verify(run: Run) -> None:
-    """Accounts reported by a single engine are opened: the name must appear in the page."""
+    """Accounts no profile reader confirmed are opened: the name must appear in the page. Two engines that
+    report the same URL are not two confirmations (they test the same page the same way), so they are
+    checked too."""
     job, u = run.job, run.u
-    todo = [a for a in run.accounts.values() if not a["verified"] and a["sources"] == {"sherlock"}]
+    todo = sorted((a for a in run.accounts.values() if not a["verified"]), key=lambda a: -len(a["sources"]))[:VERIFY_MAX]
     if not todo:
         return
-    job.log(f"[*] checking {len(todo)} accounts seen by one engine only (false positive filter)", "head")
+    job.log(f"[*] opening {len(todo)} unconfirmed accounts to look for the name on the page (false positive filter)", "head")
     pat = re.compile(re.escape(u), re.I)
 
     def check(acc):
@@ -462,9 +467,12 @@ def run(job: Job, username: str, opts: dict) -> None:
     job.check()
 
     accounts = list(r.accounts.values())
-    sure = sum(1 for a in accounts if a["verified"] or len(a["sources"]) > 1)
-    job.log(f"[=] {len(accounts)} accounts ({sure} confirmed by a profile, a parser or two engines)", "head")
-    job.table("Summary", [["Username", username], ["Accounts found", len(accounts)], ["Confirmed", sure],
+    sure = sum(1 for a in accounts if a["verified"])
+    both = sum(1 for a in accounts if not a["verified"] and len(a["sources"]) > 1)
+    job.log(f"[=] {len(accounts)} accounts ({sure} with the name read on the profile page"
+            + (f"; {both} reported by two engines but not confirmed: same URL, same test" if both else "") + ")", "head")
+    job.table("Summary", [["Username", username], ["Accounts found", len(accounts)], ["Name read on the page", sure],
+                          ["Two engines, unconfirmed", both or None],
                           ["Engines", "profiles, Maigret, Sherlock"], ["Checks run", r.total]])
     job.links("Try close variants (scammers often add a character)",
               [{"label": v, "url": f"#pivot:username:{v}"} for v in variants(username)])
