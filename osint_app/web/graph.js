@@ -248,6 +248,8 @@ const GraphView = (() => {
   const LOBE = { username: [0, .55, .75], account: [0, .3, .92], link: [0, .95, .25], email: [0, .92, -.12],
     domain: [0, .78, -.5], subdomain: [0, .78, -.5], ip: [0, .55, -.72], phone: [1, -.05, .4], person: [1, .1, .7],
     location: [1, -.3, .05], org: [1, -.2, -.35], wallet: [0, .12, -1], file: [0, -.15, -1], device: [0, -.3, -.9] };
+  // frontal yellow, parietal coral, occipital green, temporal cyan; cerebellum violet, brainstem lilac
+  const BRAIN_COLORS = { 10: "#ffd84d", 11: "#ff7a7a", 12: "#7dffa8", 13: "#4fe3ff", 1: "#a98bff", 2: "#d9a8ff" };
   function rng(seed) { return () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; }; }
   function hash(str) { let x = 2166136261; for (let i = 0; i < str.length; i++) { x ^= str.charCodeAt(i); x = Math.imul(x, 16777619); } return x >>> 0; }
   function buildBrain() {
@@ -257,10 +259,12 @@ const GraphView = (() => {
       for (let i = 0; i < 2600; i++) {
         let [ux, uy, uz] = dir();
         if (ux * side < -0.3) ux = -0.3 * side + (ux + 0.3 * side) * 0.12;
-        const fold = 1 + 0.055 * Math.sin(9 * uy + 6 * uz + side) * Math.sin(8 * ux + 5 * uy) + 0.03 * Math.sin(19 * uz + 4 * uy);
-        let x = side * 0.37 + ux * 0.45 * fold, y = 0.14 + uy * 0.6 * fold, z = uz * 0.98 * fold;
+        const fold = 1 + 0.07 * (Math.abs(Math.sin(7 * uy + 5 * uz + side * 0.7) * Math.sin(6 * ux + 4 * uz)) - 0.35);
+        let x = side * 0.36 + ux * 0.42 * fold, y = 0.16 + uy * 0.62 * fold, z = uz * 0.95 * fold;
+        if (uy < 0 && uz > -0.3) y -= 0.12 * Math.sin(Math.PI * Math.min(1, (uz + 0.3) / 1.1)) * -uy;   // temporal lobe
         if (y < -0.2 && z < -0.25) y = -0.2 + (y + 0.2) * 0.3;              // room for the cerebellum
-        P.push(x, y, z, 0);
+        const lobe = y < -0.12 && z > -0.55 ? 3 : z > 0.3 ? 0 : z < -0.5 ? 2 : 1;
+        P.push(x, y, z, 10 + lobe);
       }
     }
     for (let i = 0; i < 900; i++) {                     // cerebellum, finely striped
@@ -271,7 +275,11 @@ const GraphView = (() => {
       const t = r(), a = r() * Math.PI * 2;
       P.push(Math.cos(a) * 0.11, -0.3 - t * 0.7, -0.28 - t * 0.14 + Math.sin(a) * 0.11, 2);
     }
-    B.pts = new Float32Array(P);
+    const pts = [];
+    for (let i = 0; i < P.length; i += 4) pts.push(P.slice(i, i + 4));
+    // cortex first (slots use the first 5200 points), each part grouped by colour
+    pts.sort((a, b) => (a[3] >= 10 ? 0 : 1) - (b[3] >= 10 ? 0 : 1));
+    B.pts = new Float32Array(pts.flat());
   }
   function slot(n) {                                   // where a node sits in the brain, stable for its id
     if (B.slot.has(n.id)) return B.slot.get(n.id);
@@ -283,7 +291,7 @@ const GraphView = (() => {
       const h0 = hash(n.id), L = LOBE[n.kind] || [0, 1, 0];
       let dx = L[0] ? (h0 & 1 ? 1 : -1) : 0, dy = L[1], dz = L[2];
       const len = Math.hypot(dx, dy, dz) || 1; dx /= len; dy /= len; dz /= len;
-      const P = B.pts, N = 5200;                         // cortex points only
+      const P = B.pts, N = 5200;   // cortex points only                         // cortex points only
       for (const need of [0.9, 0.8, 0.65, 0.4, -2]) {
         for (let j = 0; j < N && !pos; j++) {
           const i = (h0 + j * 7919) % N;
@@ -311,13 +319,15 @@ const GraphView = (() => {
     c.fillStyle = "#000";
     c.fillRect(0, 0, W, H);
     const P = B.pts;
-    c.fillStyle = "#fff";
-    for (let i = 0; i < P.length; i += 4) {           // the cortex: nearer points brighter
+    c.globalCompositeOperation = "lighter";
+    for (let i = 0; i < P.length; i += 4) {           // a glowing cortex, one colour per lobe, nearer = brighter
       const [sx, sy, z, k] = proj(P[i], P[i + 1], P[i + 2], W, H);
-      c.globalAlpha = Math.max(0.06, Math.min(0.8, 0.42 - z * 0.45)) * (P[i + 3] === 2 ? 0.6 : 1);
-      const d = 2.1 * k;
+      c.fillStyle = BRAIN_COLORS[P[i + 3]] || "#fff";
+      c.globalAlpha = Math.max(0.05, Math.min(0.55, 0.3 - z * 0.32));
+      const d = 2.4 * k;
       c.fillRect(sx - d / 2, sy - d / 2, d, d);
     }
+    c.globalCompositeOperation = "source-over";
     c.globalAlpha = 1;
     const list = [...Case.nodes.values()].filter((n) => !hidden.has(n.kind));
     list.forEach((n) => { const p = slot(n); const [x, y, z, k] = proj(p.x, p.y, p.z, W, H); n._b = { x, y, z, k }; });
