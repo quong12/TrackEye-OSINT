@@ -586,7 +586,7 @@ function post(url, body) {
 }
 
 /* ======================================================================== routing */
-const VIEWS = ["home", ...Object.keys(MODS), "framework", "case"];
+const VIEWS = ["home", ...Object.keys(MODS), "framework", "graphs", "case"];
 function go(name) {
   if (!VIEWS.includes(name)) name = "home";
   if (location.hash !== "#" + name) history.replaceState(null, "", "#" + name);
@@ -601,6 +601,7 @@ function go(name) {
     if (name !== "photo") setTimeout(() => st.input.focus(), 60);
   }
   if (name === "case") FX.scramble($(".case-title"), "Case.", 600);
+  if (name === "graphs") Graphs.render();
   scrollTo({ top: 0 });
 }
 document.addEventListener("click", (e) => {
@@ -797,6 +798,7 @@ const Cases = (() => {
       list = (await fetch("/api/cases").then((r) => r.json()).catch(() => ({ cases: list }))).cases || list;
       renderPicker();
       if ($("#dossier").classList.contains("on")) renderDossier();
+      if ($("#view-graphs").classList.contains("on")) Graphs.render();
     },
     async act(action, body) {
       const r = await post(`/api/cases/${api.id}/${action}`, body);
@@ -1029,6 +1031,77 @@ function initExport() {
     if (confirm(`Report saved:\n${r.folder}\n${r.name}.html${r.archive ? `\n${r.archive}` : ""}\n\nOpen it now?`)) post("/api/report/open", { name: r.name });
   });
 }
+
+/* ======================================================================== graphs
+   Charts of the current case: black bars with a thin coloured outline, counted from the saved dossier. */
+const Graphs = (() => {
+  const COUNTRY = /country|pays|location|region|where|city/i;
+  const count = (arr) => { const m = new Map(); arr.forEach((v) => v && m.set(v, (m.get(v) || 0) + 1)); return [...m].sort((a, b) => b[1] - a[1]); };
+  const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch (e) { return ""; } };
+  const kindCol = (k) => (KINDS[k] || KINDS.account).color;
+  const CHARTS = [
+    { id: "countries", label: "Countries", sub: "Countries and places read in the results (profile country, phone region, IP location, file GPS).", dir: "h", color: "#ff8a5b",
+      data: (d) => count([...d.observations.filter((o) => COUNTRY.test(o.field)).map((o) => String(o.value).split(/[,·]/).pop().trim()),
+                          ...d.objects.flatMap((o) => [o.meta.country, o.meta.region]).filter(Boolean)].map((v) => String(v).slice(0, 40))) },
+    { id: "sources", label: "Provenance", sub: "Where each observation was read: the source named by the scan.", dir: "h", color: "#5bd8ff",
+      data: (d) => count(d.observations.map((o) => o.source.split(":")[0].slice(0, 40))) },
+    { id: "kinds", label: "Kinds of findings", sub: "Elements of the case by type.", dir: "v",
+      data: (d) => count(d.objects.map((o) => o.kind)), col: kindCol },
+    { id: "platforms", label: "Platforms", sub: "Websites where an account or a link was found.", dir: "h", color: "#7cffb2",
+      data: (d) => count(d.objects.filter((o) => o.url).map((o) => host(o.url))) },
+    { id: "scans", label: "Scans", sub: "Observations brought by each module.", dir: "v", color: "#b18cff",
+      data: (d) => count(d.observations.map((o) => o.module || "manual")) },
+    { id: "trust", label: "Trust", sub: "Observed (read on a source), lead (scored guess), input (typed by you), legacy (no provenance).", dir: "v",
+      data: (d) => count(d.observations.map((o) => o.status)),
+      col: (k) => ({ observed: "#7cffb2", lead: "#ffd36e", input: "#ffffff", legacy: "#6b6b6b" })[k] || "#fff" },
+    { id: "timeline", label: "Timeline", sub: "Observations per day (UTC).", dir: "v", color: "#ff6fb5", keep: true,
+      data: (d) => count(d.observations.map((o) => o.observed_utc.slice(0, 10))).sort((a, b) => a[0] < b[0] ? -1 : 1) },
+    { id: "decisions", label: "Decisions", sub: "Relations by status: open hypotheses, confirmed, rejected.", dir: "h",
+      data: (d) => count(d.relations.map((r) => r.status)),
+      col: (k) => ({ open: "#ffd36e", confirmed: "#7cffb2", rejected: "#ff5c5c" })[k] || "#fff" },
+  ];
+  let current = "countries";
+
+  function menu() {
+    const m = $("#gx-menu");
+    m.innerHTML = "";
+    CHARTS.forEach((c, i) => {
+      const a = h("a", c.id === current ? "on" : "");
+      a.append(h("i", "", String(i + 1).padStart(2, "0")), h("span", "", c.label));
+      a.addEventListener("click", () => { current = c.id; render(); });
+      m.appendChild(a);
+    });
+  }
+  function bars(rows, c) {
+    const box = $("#gx-chart");
+    box.innerHTML = "";
+    box.className = `gx-chart ${c.dir}`;
+    if (!rows.length) { box.appendChild(h("div", "empty", "Nothing to count yet. Run a scan in this case.")); return; }
+    if (!c.keep) rows = rows.slice(0, c.dir === "h" ? 18 : 14);
+    const max = Math.max(...rows.map((r) => r[1]));
+    rows.forEach(([k, n], i) => {
+      const col = c.col ? c.col(k) : c.color;
+      const row = h("div", "gx-row");
+      const bar = h("div", "gx-bar");
+      bar.style.setProperty("--c", col);
+      bar.style.setProperty("--p", `${Math.max(2, (100 * n) / max)}%`);
+      bar.style.animationDelay = `${i * 35}ms`;
+      bar.appendChild(h("b", "", n));
+      row.append(h("span", "gx-k", k), bar);
+      row.title = `${k}: ${n}`;
+      box.appendChild(row);
+    });
+  }
+  function render() {
+    menu();
+    const c = CHARTS.find((x) => x.id === current);
+    $("#gx-title").textContent = c.label + ".";
+    const d = Cases.data;
+    $("#gx-sub").textContent = `${c.sub}  ·  case: ${Cases.current().name || "—"}`;
+    bars(d ? c.data(d) : [], c);
+  }
+  return { render };
+})();
 
 /* ======================================================================== settings (search API keys) */
 async function openSettings() {

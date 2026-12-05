@@ -529,3 +529,30 @@ input { font: inherit; color: inherit; }
 .brain-toggle input { accent-color: #fff; margin: 0; cursor: pointer; }
 .brain-toggle:has(input:checked) { background: #fff; color: #000; }
 .brain-toggle:has(input:checked) input { accent-color: #000; }
+
+/* ----------------------------------------------------------------- v5: graphs */
+.gx { display: grid; grid-template-columns: 230px 1fr; gap: clamp(20px, 3vw, 56px); padding: 0 var(--pad) 60px; }
+.gx-menu { display: flex; flex-direction: column; gap: 2px; border-top: 1px solid var(--line); padding-top: 10px; align-self: start; position: sticky; top: calc(var(--head) + 10px); }
+.gx-menu a { display: flex; gap: 14px; align-items: baseline; padding: 10px 4px; color: var(--fg2); border-bottom: 1px solid #111; transition: color .2s, padding .25s; }
+.gx-menu a i { font-style: normal; font-family: var(--mono); font-size: 10px; color: var(--fg3); }
+.gx-menu a:hover { color: #fff; padding-left: 10px; }
+.gx-menu a.on { color: #fff; padding-left: 10px; box-shadow: inset 2px 0 0 #fff; }
+.gx-main { border-top: 1px solid #fff; padding-top: 16px; min-width: 0; }
+.gx-head h2 { font-weight: 300; font-size: 40px; margin: 0 0 4px; letter-spacing: -.01em; }
+.gx-chart { margin-top: 26px; }
+.gx-chart.h { display: grid; gap: 9px; }
+.gx-chart.h .gx-row { display: grid; grid-template-columns: minmax(120px, 220px) 1fr; gap: 16px; align-items: center; }
+.gx-k { font-family: var(--mono); font-size: 12px; color: var(--fg2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gx-bar { position: relative; height: 24px; }
+.gx-bar::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: var(--p); background: #000; border: 1px solid var(--c);
+  box-shadow: 0 0 12px -4px var(--c); animation: gxw .7s cubic-bezier(.2, .7, .2, 1) both; animation-delay: inherit; }
+.gx-bar b { position: absolute; left: calc(var(--p) + 10px); top: 50%; transform: translateY(-50%); font: 400 12px var(--mono); color: var(--c); }
+.gx-chart.v { display: flex; align-items: flex-end; gap: 14px; height: 52vh; min-height: 300px; border-bottom: 1px solid var(--line2); padding-top: 26px; overflow-x: auto; }
+.gx-chart.v .gx-row { flex: 1 1 0; min-width: 44px; max-width: 110px; height: 100%; display: flex; flex-direction: column-reverse; align-items: stretch; gap: 8px; position: relative; }
+.gx-chart.v .gx-k { text-align: center; position: absolute; bottom: -26px; left: 0; right: 0; font-size: 11px; }
+.gx-chart.v .gx-bar { height: 100%; }
+.gx-chart.v .gx-bar::before { top: auto; right: 0; width: auto; height: var(--p); animation-name: gxh; }
+.gx-chart.v .gx-bar b { left: 0; right: 0; text-align: center; top: auto; bottom: calc(var(--p) + 8px); transform: none; }
+.gx-chart.v { margin-bottom: 40px; }
+@keyframes gxw { from { width: 0; } }
+@keyframes gxh { from { height: 0; } }
