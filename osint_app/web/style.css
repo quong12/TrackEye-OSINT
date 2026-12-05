@@ -556,3 +556,17 @@ input { font: inherit; color: inherit; }
 .gx-chart.v { margin-bottom: 40px; }
 @keyframes gxw { from { width: 0; } }
 @keyframes gxh { from { height: 0; } }
+
+/* v5.1: graphs as hollow candles: a thin outlined body on a faint wick, no glow */
+.gx-chart.h { gap: 4px; }
+.gx-chart.h .gx-row { gap: 18px; }
+.gx-bar { height: 18px; }
+.gx-bar::after { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: rgba(255, 255, 255, .06); }
+.gx-bar::before { top: 5px; bottom: 5px; border-width: 1px; border-color: color-mix(in srgb, var(--c) 70%, transparent);
+  box-shadow: none; background: transparent; z-index: 1; }
+.gx-bar b { font-size: 11px; color: color-mix(in srgb, var(--c) 80%, #888); }
+.gx-chart.v { gap: 6px; }
+.gx-chart.v .gx-row { max-width: 70px; }
+.gx-chart.v .gx-bar::after { left: 50%; right: auto; top: 0; bottom: 0; width: 1px; height: auto; }
+.gx-chart.v .gx-bar::before { left: calc(50% - 6px); right: auto; width: 12px; top: auto; bottom: 0; }
+.gx-chart.v .gx-bar b { font-size: 10.5px; }
