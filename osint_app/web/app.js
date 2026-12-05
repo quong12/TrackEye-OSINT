@@ -1033,38 +1033,168 @@ function initExport() {
 }
 
 /* ======================================================================== graphs
-   Charts of the current case: black bars with a thin coloured outline, counted from the saved dossier. */
+   The current case drawn as dense fields of points: every observation is one dot, so a case with a
+   hundred thousand lines still reads at a glance. Forms: towers, stream, wheel, ribbon, candles. */
 const Graphs = (() => {
   const COUNTRY = /country|pays|location|region|where|city/i;
-  const count = (arr) => { const m = new Map(); arr.forEach((v) => v && m.set(v, (m.get(v) || 0) + 1)); return [...m].sort((a, b) => b[1] - a[1]); };
   const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch (e) { return ""; } };
-  const kindCol = (k) => (KINDS[k] || KINDS.account).color;
+  const T = (s) => Date.parse(s) || 0;
+  const obs = (d, f) => d.observations.map((o) => ({ k: f(o), t: T(o.observed_utc) })).filter((x) => x.k);
   const CHARTS = [
-    { id: "countries", label: "Countries", sub: "Countries and places read in the results (profile country, phone region, IP location, file GPS).", dir: "h", color: "#ff8a5b",
-      data: (d) => count([...d.observations.filter((o) => COUNTRY.test(o.field)).map((o) => String(o.value).split(/[,·]/).pop().trim()),
-                          ...d.objects.flatMap((o) => [o.meta.country, o.meta.region]).filter(Boolean)].map((v) => String(v).slice(0, 40))) },
-    { id: "sources", label: "Provenance", sub: "Where each observation was read: the source named by the scan.", dir: "h", color: "#5bd8ff",
-      data: (d) => count(d.observations.map((o) => o.source.split(":")[0].slice(0, 40))) },
-    { id: "kinds", label: "Kinds of findings", sub: "Elements of the case by type.", dir: "v",
-      data: (d) => count(d.objects.map((o) => o.kind)), col: kindCol },
-    { id: "platforms", label: "Platforms", sub: "Websites where an account or a link was found.", dir: "h", color: "#7cffb2",
-      data: (d) => count(d.objects.filter((o) => o.url).map((o) => host(o.url))) },
-    { id: "scans", label: "Scans", sub: "Observations brought by each module.", dir: "v", color: "#b18cff",
-      data: (d) => count(d.observations.map((o) => o.module || "manual")) },
-    { id: "trust", label: "Trust", sub: "Observed (read on a source), lead (scored guess), input (typed by you), legacy (no provenance).", dir: "v",
-      data: (d) => count(d.observations.map((o) => o.status)),
-      col: (k) => ({ observed: "#7cffb2", lead: "#ffd36e", input: "#ffffff", legacy: "#6b6b6b" })[k] || "#fff" },
-    { id: "timeline", label: "Timeline", sub: "Observations per day (UTC).", dir: "v", color: "#ff6fb5", keep: true,
-      data: (d) => count(d.observations.map((o) => o.observed_utc.slice(0, 10))).sort((a, b) => a[0] < b[0] ? -1 : 1) },
-    { id: "decisions", label: "Decisions", sub: "Relations by status: open hypotheses, confirmed, rejected.", dir: "h",
-      data: (d) => count(d.relations.map((r) => r.status)),
-      col: (k) => ({ open: "#ffd36e", confirmed: "#7cffb2", rejected: "#ff5c5c" })[k] || "#fff" },
+    { id: "countries", label: "Countries", q: "Where in the world do the results point?", color: "#ff8a5b",
+      items: (d) => [...d.observations.filter((o) => COUNTRY.test(o.field)).map((o) => ({ k: String(o.value).split(/[,·]/).pop().trim().slice(0, 30), t: T(o.observed_utc) })),
+                     ...d.objects.flatMap((o) => [o.meta.country, o.meta.region].filter(Boolean).map((v) => ({ k: String(v).slice(0, 30), t: T(o.created_utc) })))] },
+    { id: "sources", label: "Provenance", q: "Which sources does the case rest on?", color: "#5bd8ff", items: (d) => obs(d, (o) => o.source.split(":")[0].slice(0, 30)) },
+    { id: "kinds", label: "Kinds", q: "What kind of things were found?", color: "#7cffb2", byKind: true,
+      items: (d) => d.objects.map((o) => ({ k: o.kind, t: T(o.created_utc) })) },
+    { id: "platforms", label: "Platforms", q: "On which websites does the target show up?", color: "#7cffb2",
+      items: (d) => d.objects.filter((o) => o.url).map((o) => ({ k: host(o.url), t: T(o.created_utc) })).filter((x) => x.k) },
+    { id: "scans", label: "Scans", q: "Which modules brought the most?", color: "#b18cff", items: (d) => obs(d, (o) => o.module || "manual") },
+    { id: "trust", label: "Trust", q: "How much of it is observed, and how much is a guess?", color: "#ffd36e",
+      items: (d) => obs(d, (o) => o.status), palette: { observed: "#7cffb2", lead: "#ffd36e", input: "#ffffff", legacy: "#6b6b6b" } },
+    { id: "fields", label: "Fields", q: "What was read most often?", color: "#e6e6e6", items: (d) => obs(d, (o) => o.field.slice(0, 30)) },
+    { id: "decisions", label: "Decisions", q: "What is still a hypothesis?", color: "#ffd36e",
+      items: (d) => d.relations.map((r) => ({ k: r.status, t: T(r.created_utc) })), palette: { open: "#ffd36e", confirmed: "#7cffb2", rejected: "#ff5c5c" } },
   ];
-  let current = "countries";
+  const FORMS = ["Towers", "Stream", "Wheel", "Ribbon", "Candles"];
+  let current = "sources", form = "Towers", cv, raf;
+
+  function rng(seed) { return () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; }; }
+  function prep(c, d) {
+    const items = d ? c.items(d) : [];
+    const m = new Map();
+    items.forEach((x) => m.set(x.k, (m.get(x.k) || 0) + 1));
+    const cats = [...m].sort((a, b) => b[1] - a[1]).slice(0, 16);
+    const keep = new Set(cats.map((x) => x[0]));
+    const its = items.filter((x) => keep.has(x.k));
+    let t0 = Math.min(...its.map((x) => x.t)), t1 = Math.max(...its.map((x) => x.t));
+    its.sort((a, b) => a.t - b.t);
+    // all in the same minute, or most of it crammed in a corner of the period: spread by order instead
+    const early = its.filter((x) => x.t - t0 < (t1 - t0) * 0.1).length;
+    const byRank = !(t1 - t0 > 60000) || early > its.length * 0.6;
+    its.forEach((x, i) => { x.u = byRank ? i / Math.max(1, its.length - 1) : (x.t - t0) / (t1 - t0); });
+    const col = (k) => (c.palette && c.palette[k]) || (c.byKind && (KINDS[k] || {}).color) || c.color;
+    return { cats, its, col, total: items.length, t0, t1, byRank };
+  }
+  const shade = (hex, i) => i % 2 ? hex : hex;           // one accent per chart, alternate rows by alpha
+
+  function setup() {
+    const box = $("#gx-chart");
+    box.className = "gx-chart canvas";
+    box.innerHTML = "";
+    cv = h("canvas", "gx-canvas");
+    box.appendChild(cv);
+    const dpr = Math.min(2, devicePixelRatio || 1), W = box.clientWidth, H = Math.max(320, Math.round(innerHeight * 0.62));
+    cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
+    const g = cv.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { g, W, H };
+  }
+  function label(g, text, x, y, align = "left", alpha = 0.55) {
+    g.font = '10px "JetBrains Mono", Consolas, monospace'; g.textAlign = align; g.textBaseline = "middle";
+    g.fillStyle = `rgba(255,255,255,${alpha})`; g.fillText(text, x, y);
+  }
+  function dot(g, x, y, col, a, s = 1.3) { g.globalAlpha = a; g.fillStyle = col; g.fillRect(x, y, s, s); }
+
+  /* every form draws progressively, so a big case "grows" on screen */
+  function towers(g, W, H, P) {
+    const n = P.cats.length, gap = 18, base = H - 42, top = 30;
+    const cw = Math.min(70, (W - 40 - gap * (n - 1)) / n), x0 = (W - (cw * n + gap * (n - 1))) / 2;
+    const max = P.cats[0][1], per = Math.max(1, Math.ceil(max / ((base - top) / 3 * Math.floor(cw / 3))));
+    g.strokeStyle = "rgba(255,255,255,.12)"; g.beginPath(); g.moveTo(20, base + 6); g.lineTo(W - 20, base + 6); g.stroke();
+    const jobs = [];
+    P.cats.forEach(([k, v], i) => {
+      const x = x0 + i * (cw + gap), cols = Math.floor(cw / 3), dots = Math.ceil(v / per), col = P.col(k);
+      for (let j = 0; j < dots; j++) jobs.push([x + (j % cols) * 3, base - Math.floor(j / cols) * 3, col]);
+      label(g, k.length > 11 ? k.slice(0, 10) + "…" : k, x + cw / 2, base + 20, "center");
+      label(g, String(v), x + cw / 2, base - Math.ceil(dots / cols) * 3 - 10, "center", 0.8);
+    });
+    return jobs.map(([x, y, col]) => () => dot(g, x, y, col, 0.75, 2));
+  }
+  function stream(g, W, H, P) {
+    const B = 160, mid = H / 2 - 10, x0 = 40, x1 = W - 170, n = P.cats.length;
+    const grid = P.cats.map(() => new Array(B).fill(0)), idx = new Map(P.cats.map((c, i) => [c[0], i]));
+    P.its.forEach((x) => grid[idx.get(x.k)][Math.min(B - 1, Math.floor(x.u * B))]++);
+    // smooth each band so it flows like a wave
+    const sm = grid.map((row) => row.map((_, i) => { let s = 0, w = 0; for (let j = -4; j <= 4; j++) { const v = row[i + j]; if (v != null) { const k = 5 - Math.abs(j); s += v * k; w += k; } } return s / w; }));
+    const tot = new Array(B).fill(0).map((_, i) => sm.reduce((a, r) => a + r[i], 0)), max = Math.max(...tot, 1);
+    const sc = (H * 0.42) / max, r = rng(7), jobs = [];
+    g.strokeStyle = "rgba(255,255,255,.35)"; g.beginPath(); g.moveTo(x0 - 30, mid); g.lineTo(x0, mid); g.stroke();
+    for (let i = 0; i < B; i++) {
+      let off = -tot[i] * sc / 2;
+      const x = x0 + (i / (B - 1)) * (x1 - x0);
+      sm.forEach((row, c) => {
+        const hgt = row[i] * sc, col = P.col(P.cats[c][0]), cnt = Math.ceil(hgt * 1.6);
+        for (let j = 0; j < cnt; j++) { const yy = mid + off + r() * hgt, xx = x + (r() - 0.5) * ((x1 - x0) / B) * 1.2; jobs.push(() => dot(g, xx, yy, col, 0.35 + 0.35 * (c % 2))); }
+        off += hgt;
+      });
+    }
+    P.cats.forEach(([k, v], c) => label(g, `${k}  ${v}`, x1 + 26, mid - (n * 13) / 2 + c * 13, "left", 0.5));
+    for (let i = 0; i < 70; i++) label(g, "/", x0 + i * ((x1 - x0) / 70), H - 30, "center", 0.18);
+    return jobs;
+  }
+  function wheel(g, W, H, P) {
+    const cx = W / 2 - 60, cy = H / 2, R = Math.min(W, H) * 0.46, r0 = R * 0.22, S = 72, n = P.cats.length, ring = (R - r0) / n;
+    g.strokeStyle = "rgba(255,255,255,.14)"; g.lineWidth = 1;
+    for (let i = 0; i <= n; i++) { g.beginPath(); g.arc(cx, cy, r0 + i * ring, 0, 7); g.stroke(); }
+    g.strokeStyle = "rgba(255,255,255,.06)";
+    for (let s = 0; s < S; s++) { const a = (s / S) * Math.PI * 2 - Math.PI / 2; g.beginPath(); g.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0); g.lineTo(cx + Math.cos(a) * R, cy + Math.sin(a) * R); g.stroke(); }
+    const grid = P.cats.map(() => new Array(S).fill(0)), idx = new Map(P.cats.map((c, i) => [c[0], i]));
+    P.its.forEach((x) => grid[idx.get(x.k)][Math.min(S - 1, Math.floor(x.u * S))]++);
+    const max = Math.max(1, ...grid.flat()), r = rng(3), jobs = [];
+    grid.forEach((row, c) => row.forEach((v, s) => {
+      if (!v) return;
+      const col = P.col(P.cats[c][0]), cnt = Math.ceil((v / max) * ring * 6) + 2;
+      for (let j = 0; j < cnt; j++) {
+        const a = ((s + r()) / S) * Math.PI * 2 - Math.PI / 2, rr = r0 + (c + r()) * ring;
+        jobs.push(() => dot(g, cx + Math.cos(a) * rr, cy + Math.sin(a) * rr, col, 0.3 + 0.6 * (v / max)));
+      }
+    }));
+    P.cats.forEach(([k, v], c) => label(g, `${c + 1}  ${k}  ${v}`, cx + R + 40, cy - (n * 13) / 2 + c * 13, "left", 0.5));
+    return jobs;
+  }
+  function ribbon(g, W, H, P) {
+    const B = 90, n = P.cats.length, x0 = 150, x1 = W - 20, y0 = 20, rh = (H - 60) / n;
+    const grid = P.cats.map(() => new Array(B).fill(0)), idx = new Map(P.cats.map((c, i) => [c[0], i]));
+    P.its.forEach((x) => grid[idx.get(x.k)][Math.min(B - 1, Math.floor(x.u * B))]++);
+    const max = Math.max(1, ...grid.flat()), cw = (x1 - x0) / B, r = rng(5), jobs = [];
+    g.strokeStyle = "rgba(255,255,255,.07)";
+    for (let c = 0; c <= n; c++) { g.beginPath(); g.moveTo(x0, y0 + c * rh); g.lineTo(x1, y0 + c * rh); g.stroke(); }
+    grid.forEach((row, c) => {
+      label(g, P.cats[c][0].slice(0, 20), x0 - 12, y0 + c * rh + rh / 2, "right");
+      row.forEach((v, b) => {
+        if (!v) return;
+        const col = P.col(P.cats[c][0]), cnt = Math.ceil((v / max) * cw * rh * 0.35) + 1;
+        for (let j = 0; j < cnt; j++) jobs.push(() => dot(g, x0 + (b + r()) * cw, y0 + (c + 0.08 + r() * 0.84) * rh, col, 0.25 + 0.6 * (v / max), 1.2));
+      });
+    });
+    for (let i = 0; i < 60; i++) label(g, "/", x0 + i * ((x1 - x0) / 60), H - 22, "center", 0.18);
+    return jobs;
+  }
+  function candles(P) {                                  // the hollow-candle bars, as before
+    const box = $("#gx-chart");
+    box.className = "gx-chart h";
+    box.innerHTML = "";
+    const max = P.cats.length ? P.cats[0][1] : 1;
+    P.cats.forEach(([k, n], i) => {
+      const row = h("div", "gx-row"), bar = h("div", "gx-bar");
+      bar.style.setProperty("--c", P.col(k));
+      bar.style.setProperty("--p", `${Math.max(2, (100 * n) / max)}%`);
+      bar.style.animationDelay = `${i * 35}ms`;
+      bar.appendChild(h("b", "", n));
+      row.append(h("span", "gx-k", k), bar);
+      box.appendChild(row);
+    });
+  }
 
   function menu() {
     const m = $("#gx-menu");
     m.innerHTML = "";
+    m.appendChild(h("div", "gx-cap", "FORM"));
+    const forms = h("div", "gx-forms");
+    FORMS.forEach((f) => { const b = h("button", f === form ? "on" : "", f); b.onclick = () => { form = f; render(); }; forms.appendChild(b); });
+    m.appendChild(forms);
+    m.appendChild(h("div", "gx-cap", "ANSWERS"));
     CHARTS.forEach((c, i) => {
       const a = h("a", c.id === current ? "on" : "");
       a.append(h("i", "", String(i + 1).padStart(2, "0")), h("span", "", c.label));
@@ -1072,33 +1202,26 @@ const Graphs = (() => {
       m.appendChild(a);
     });
   }
-  function bars(rows, c) {
-    const box = $("#gx-chart");
-    box.innerHTML = "";
-    box.className = `gx-chart ${c.dir}`;
-    if (!rows.length) { box.appendChild(h("div", "empty", "Nothing to count yet. Run a scan in this case.")); return; }
-    if (!c.keep) rows = rows.slice(0, c.dir === "h" ? 18 : 14);
-    const max = Math.max(...rows.map((r) => r[1]));
-    rows.forEach(([k, n], i) => {
-      const col = c.col ? c.col(k) : c.color;
-      const row = h("div", "gx-row");
-      const bar = h("div", "gx-bar");
-      bar.style.setProperty("--c", col);
-      bar.style.setProperty("--p", `${Math.max(2, (100 * n) / max)}%`);
-      bar.style.animationDelay = `${i * 35}ms`;
-      bar.appendChild(h("b", "", n));
-      row.append(h("span", "gx-k", k), bar);
-      row.title = `${k}: ${n}`;
-      box.appendChild(row);
-    });
-  }
   function render() {
+    clearTimeout(raf);
     menu();
-    const c = CHARTS.find((x) => x.id === current);
+    const c = CHARTS.find((x) => x.id === current), P = prep(c, Cases.data);
     $("#gx-title").textContent = c.label + ".";
-    const d = Cases.data;
-    $("#gx-sub").textContent = `${c.sub}  ·  case: ${Cases.current().name || "—"}`;
-    bars(d ? c.data(d) : [], c);
+    $("#gx-sub").textContent = P.total
+      ? `${c.q}  ${P.total.toLocaleString()} in all, over ${P.cats.length} values, the most in one ${P.cats[0][1].toLocaleString()} (${P.cats[0][0]}).  ·  ${Cases.current().name || ""}`
+      : `${c.q}  Nothing to count yet in this case.`;
+    if (!P.total) { $("#gx-chart").className = "gx-chart"; $("#gx-chart").innerHTML = ""; $("#gx-chart").appendChild(h("div", "empty", "Run a scan in this case.")); return; }
+    if (form === "Candles") return candles(P);
+    const { g, W, H } = setup();
+    const jobs = { Towers: towers, Stream: stream, Wheel: wheel, Ribbon: ribbon }[form](g, W, H, P);
+    let i = 0;
+    const step = () => {                               // draw a slice per frame: the chart grows in
+      const end = document.hidden ? jobs.length : Math.min(jobs.length, i + Math.max(400, Math.ceil(jobs.length / 10)));
+      for (; i < end; i++) jobs[i]();
+      g.globalAlpha = 1;
+      if (i < jobs.length) raf = setTimeout(step, 16);
+    };
+    step();
   }
   return { render };
 })();

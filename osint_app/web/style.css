@@ -570,3 +570,13 @@ input { font: inherit; color: inherit; }
 .gx-chart.v .gx-bar::after { left: 50%; right: auto; top: 0; bottom: 0; width: 1px; height: auto; }
 .gx-chart.v .gx-bar::before { left: calc(50% - 6px); right: auto; width: 12px; top: auto; bottom: 0; }
 .gx-chart.v .gx-bar b { font-size: 10.5px; }
+
+/* v6: dense charts */
+.gx-cap { font-family: var(--mono); font-size: 10px; letter-spacing: .2em; color: var(--fg3); margin: 14px 0 8px; }
+.gx-cap:first-child { margin-top: 0; }
+.gx-forms { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--line2); }
+.gx-forms button { background: #000; border: 0; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); color: var(--fg2); font-size: 12px; padding: 7px 0; }
+.gx-forms button:hover { color: #fff; }
+.gx-forms button.on { background: #fff; color: #000; }
+.gx-chart.canvas { margin-top: 18px; }
+.gx-canvas { display: block; width: 100%; }
