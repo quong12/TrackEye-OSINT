@@ -14,9 +14,9 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
 
-from .. import net
+from .. import capture, net
 from ..jobs import Cancelled, Job
-from . import profiles
+from . import indexed, profiles
 
 _sites_lock = threading.Lock()
 _sites_cache: dict = {}
@@ -130,6 +130,8 @@ class Run:
         self.accounts: dict = {}            # normalised url -> info
         self.done = self.total = 0
         self.facts: set = set()
+        self.coverage: dict = {}            # major platform -> (state, detail)
+        self.walled: dict = {}              # walled platform -> engines that claimed it without being able to tell
 
     def tick(self, n: int = 1) -> None:
         with self.lock:
@@ -173,6 +175,12 @@ class Run:
                 self.job.hit("username", clean, pivot="username", meta={"from": source})
 
     def account(self, site: str, url: str, source: str, verified: bool = False, meta: dict | None = None) -> bool:
+        walled = indexed.walled_host(url)
+        if walled and source in ("maigret", "sherlock") and not verified:
+            # the logged-out page is the same for every name: such a claim says nothing either way
+            with self.lock:
+                self.walled.setdefault(walled, set()).add(source)
+            return False
         key = _norm(url)
         with self.lock:
             if key in self.accounts:
@@ -194,15 +202,24 @@ def run_profiles(run: Run) -> None:
 
     def one(name):
         if job.cancel.is_set():
-            return name, None
-        return name, profiles.extract(name, u)
+            return name, None, "cancelled"
+        try:
+            return name, profiles.EXTRACTORS[name](u), ""
+        except Exception as e:                          # network error, changed page: unknown, not "absent"
+            return name, None, type(e).__name__
 
     with ThreadPoolExecutor(10) as pool:
-        for name, p in pool.map(one, profiles.EXTRACTORS):
+        for name, p, err in pool.map(one, profiles.EXTRACTORS):
             run.tick()
             if not p:
-                job.log(f"[-] {name:<14} no profile", "dim")
+                if err or profiles.blocked(name):
+                    run.coverage[name] = ("unchecked", "blocked by the site" if profiles.blocked(name) else f"error ({err})")
+                    job.log(f"[~] {name:<14} could not be checked ({run.coverage[name][1]})", "warn")
+                else:
+                    run.coverage[name] = ("absent", "no profile page")
+                    job.log(f"[-] {name:<14} no profile", "dim")
                 continue
+            run.coverage[name] = ("found", "profile read")
             job.log(f"[+] {name:<14} {p.get('name') or ''}  {p.get('url')}", "ok")
             run.account(name, p.get("url") or "", "profile", verified=True,
                         meta={"name": p.get("name"), "avatar": p.get("avatar")})
@@ -234,6 +251,72 @@ def run_profiles(run: Run) -> None:
                     run.fact("Crypto wallet", f"{w} ({coin})", f"{name} bio")
                 for handle in re.findall(r"(?<![\w.])@([A-Za-z0-9_.]{3,30})", text):
                     run.fact("Other username", handle, f"{name} bio")
+
+
+def run_indexed(run: Run) -> None:
+    """Instagram, Facebook, Threads, LinkedIn, Reddit: the logged-out page cannot tell, the search index can."""
+    job, u = run.job, run.u
+    job.log(f"[*] search index  ::  {', '.join(indexed.PLATFORMS)} (their pages are walled when logged out)", "head")
+
+    def one(name):
+        if job.cancel.is_set():
+            return {"status": "unchecked", "platform": name}
+        return indexed.lookup(name, u, render=indexed.render_profile if capture.available() else None)
+
+    with ThreadPoolExecutor(len(indexed.PLATFORMS)) as pool:
+        for res in pool.map(one, indexed.PLATFORMS):
+            run.tick()
+            name = res["platform"]
+            if res["status"] == "unchecked":
+                run.coverage[name] = ("unchecked", "search engines refused" if not net.has_search_key()
+                                      else "search API error or quota")
+                job.log(f"[~] {name:<14} could not be checked ({run.coverage[name][1]})", "warn")
+                continue
+            if res["status"] == "absent":
+                if res["engine"].startswith("your browser"):
+                    run.coverage[name] = ("absent", "the platform says this profile does not exist")
+                else:
+                    run.coverage[name] = ("absent", f"not in the {res['engine']} index (new or private accounts are often not indexed)")
+                job.log(f"[-] {name:<14} {run.coverage[name][1]}", "dim")
+                continue
+            browser = res["engine"] == "your browser"
+            src = f"{name} (page rendered by your browser)" if browser else f"{name} ({res['engine']} index)"
+            seen = "profile" if res["kind"] == "profile" else "a post of the account"
+            run.coverage[name] = ("found", "profile page read by your browser" if browser else f"{seen} in the {res['engine']} index")
+            job.log(f"[+] {name:<14} {res.get('name') or ''}  {res['url']}   "
+                    + ("(profile page rendered by your browser)" if browser else f"({seen} indexed by {res['engine']})"), "ok")
+            run.account(name, res["url"], "search index" if res["engine"] != "your browser" else "browser",
+                        verified=res["engine"] == "your browser",
+                        meta={"indexed": res["engine"] != "your browser", "name": res.get("name"), "avatar": res.get("avatar"),
+                              "evidence": res["evidence"], "engine": res["engine"]})
+            run.fact("Avatar", res.get("avatar"), src, res["evidence"])
+            run.fact("Name", res.get("name"), src, res["evidence"])
+            run.fact("Bio", res.get("bio"), src, res["evidence"])
+            for k, v in (res.get("extra") or {}).items():
+                run.fact(f"{name}: {k}", v, src, res["evidence"])
+            for text in (res.get("bio") or "",):
+                for handle in re.findall(r"(?<![\w.])@([A-Za-z0-9_.]{3,30})", text):
+                    run.fact("Other username", handle, src, res["evidence"])
+
+
+MAJOR = ["Instagram", "TikTok", "Snapchat", "X / Twitter", "Facebook", "YouTube", "Threads", "Telegram",
+         "LinkedIn", "Reddit", "Twitch", "Pinterest", "GitHub", "Steam", "Roblox"]
+
+
+def coverage(run: Run) -> None:
+    """One line per major platform: found, absent, or could not be checked. 'Not found' is only said when
+    the check really ran."""
+    marks = {"found": "✓", "absent": "—", "unchecked": "?"}
+    rows = []
+    for name in MAJOR:
+        state, detail = run.coverage.get(name, ("unchecked", "not checked"))
+        rows.append([name, f"{marks[state]}  {detail}"])
+    run.job.table("Major platforms", rows)
+    missing = [n for n in MAJOR if run.coverage.get(n, ("unchecked",))[0] == "unchecked"]
+    if missing:
+        run.job.log(f"[!] INCOMPLETE: {', '.join(missing)} could not be checked"
+                    + ("" if net.has_search_key() else "  (a free search API key in Settings unlocks Instagram, "
+                                                        "Facebook, Threads, LinkedIn and Reddit)"), "warn")
 
 
 def run_maigret(run: Run, top: int) -> None:
@@ -340,7 +423,8 @@ def verify(run: Run) -> None:
     report the same URL are not two confirmations (they test the same page the same way), so they are
     checked too."""
     job, u = run.job, run.u
-    todo = sorted((a for a in run.accounts.values() if not a["verified"]), key=lambda a: -len(a["sources"]))[:VERIFY_MAX]
+    todo = sorted((a for a in run.accounts.values() if not a["verified"] and not indexed.walled_host(a["url"])),
+                  key=lambda a: -len(a["sources"]))[:VERIFY_MAX]      # walled: same page for every name, not testable
     if not todo:
         return
     job.log(f"[*] opening {len(todo)} unconfirmed accounts to look for the name on the page (false positive filter)", "head")
@@ -447,16 +531,21 @@ def run(job: Job, username: str, opts: dict) -> None:
         job.log("[!] a username is letters, digits, dot, dash or underscore", "err")
         return
     depth = opts.get("depth", "deep")
+    light = bool(opts.get("light"))                 # a Deep Search pivot: the platforms that say who, not all sites
     r = Run(job, username)
-    r.total = len(profiles.EXTRACTORS)
-    job.log(f"[*] target '{username}'  ::  depth {depth}  ::  3 engines in parallel", "head")
+    r.total = len(profiles.EXTRACTORS) + len(indexed.PLATFORMS)
+    job.log(f"[*] target '{username}'  ::  " + ("light scan (profiles + search index)" if light else
+                                               f"depth {depth}  ::  engines in parallel"), "head")
     job.progress(0, r.total, "checks")
 
     threads = [threading.Thread(target=run_profiles, args=(r,), daemon=True),
-               threading.Thread(target=run_maigret, args=(r, DEPTHS.get(depth, 1500)), daemon=True)]
-    if opts.get("sherlock", True):
+               threading.Thread(target=run_indexed, args=(r,), daemon=True)]
+    if not light:
+        threads.append(threading.Thread(target=run_maigret, args=(r, DEPTHS.get(depth, 1500)), daemon=True))
+    if opts.get("sherlock", True) and not light:
         threads.append(threading.Thread(target=run_sherlock, args=(r, int(opts.get("timeout", 15))), daemon=True))
-    side = threading.Thread(target=lambda: (infostealer(r), wayback(r), mentions(r)), daemon=True)
+    side = threading.Thread(target=(lambda: wayback(r)) if light else (lambda: (infostealer(r), wayback(r), mentions(r))),
+                            daemon=True)
     for t in threads + [side]:
         t.start()
     for t in threads + [side]:
@@ -466,6 +555,7 @@ def run(job: Job, username: str, opts: dict) -> None:
     verify(r)
     job.check()
 
+    coverage(r)
     accounts = list(r.accounts.values())
     sure = sum(1 for a in accounts if a["verified"])
     both = sum(1 for a in accounts if not a["verified"] and len(a["sources"]) > 1)
@@ -473,7 +563,9 @@ def run(job: Job, username: str, opts: dict) -> None:
             + (f"; {both} reported by two engines but not confirmed: same URL, same test" if both else "") + ")", "head")
     job.table("Summary", [["Username", username], ["Accounts found", len(accounts)], ["Name read on the page", sure],
                           ["Two engines, unconfirmed", both or None],
-                          ["Engines", "profiles, Maigret, Sherlock"], ["Checks run", r.total]])
+                          ["Engines", "profiles, search index, Maigret, Sherlock"], ["Checks run", r.total]])
+    if light:
+        return
     job.links("Try close variants (scammers often add a character)",
               [{"label": v, "url": f"#pivot:username:{v}"} for v in variants(username)])
     job.links("Search it yourself", [

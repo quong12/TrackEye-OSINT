@@ -32,7 +32,8 @@ python osint.py --no-window    serveur seul, l'adresse s'affiche dans le termina
 
 | Module | Ce qu'il fait | Sources |
 |---|---|---|
-| **Username** | cherche le pseudo sur des milliers de sites, **lit les profils trouvés** (nom, ville, pays, langue, date de création, bio, avatar, liens, autres pseudos), vérifie les comptes douteux, cherche dans les archives et les logs d'infostealers, propose les variantes du pseudo. Profondeur réglable : quick (500 sites), deep (1500), full (tous) | **Maigret**, **Sherlock**, 21 extracteurs de profils (GitHub, TikTok, Instagram via Linktree, Telegram, X, YouTube, Snapchat, Twitch, Steam, Roblox, Duolingo…), Wayback Machine, Hudson Rock |
+| **Deep Search** | **le point d'entrée** : un pseudo ou un email, et TrackEye mène l'enquête. Scan complet du point de départ, puis **rebonds automatiques** : chaque pseudo et chaque email **lu sur un profil** (jamais une piste devinée) est scanné à son tour, vague après vague (1 à 3 niveaux, budget limité). Ensuite, **corrélation d'identité** : les comptes qui partagent des indices sont regroupés en *identités probables*, chaque indice affiché avec son poids (lien de l'un vers l'autre +5, même photo de profil comparée par empreinte perceptuelle +4, même nom affiché +2, bio quasi identique +2, même lieu +1, même pseudo +1). Les **conflits** (deux noms, deux villes dans un même groupe) sont signalés. **Chronologie des comptes** (dates lues, ou calculées depuis les identifiants Discord, X et TikTok). **Captures de preuve** : capture d'écran des profils principaux par votre navigateur (sans session, profil vide), rangée dans le dossier avec son SHA-256 | tous les modules ci-dessous, votre navigateur en mode headless |
+| **Username** | cherche le pseudo sur des milliers de sites, **lit les profils trouvés** (nom, ville, pays, langue, date de création, bio, avatar, liens, autres pseudos), vérifie les comptes douteux, retrouve **Instagram, Facebook, Threads, LinkedIn et Reddit** par l'index Google puis, s'il ne les connaît pas, en **affichant la page dans votre navigateur** (headless, profil vide) : la page brute est la même qu'un compte existe ou non, la page affichée ne l'est pas, affiche un tableau **Major platforms** (trouvé / absent / impossible à vérifier, jamais « absent » quand la vérification n'a pas pu se faire), cherche dans les archives et les logs d'infostealers, propose les variantes du pseudo. Profondeur réglable : quick (500 sites), deep (1500), full (tous) | **Maigret**, **Sherlock**, index Google (Serper) ou Brave, 21 extracteurs de profils (GitHub, TikTok, Instagram via Linktree, Telegram, X, YouTube, Snapchat, Twitch, Steam, Roblox, Duolingo…), Wayback Machine, Hudson Rock |
 | **Person** | à partir d'un **prénom et d'un nom**, plus si possible le **pays**, la ville et des **chiffres** (année de naissance, âge, département…), retrouve même les pseudos qui ne ressemblent pas au nom (`jean_jcq22` pour Jean Jacques) : recherche des noms affichés (« Jean Jacques », ou « Jean » + 🇫🇷 / « France » sur TikTok et Instagram), essai des abréviations sur TikTok (`jcq`, `jacq`, `jj`… + chiffres), puis classement de chaque compte trouvé (nom affiché, abréviation dans le pseudo, drapeau, pays du compte TikTok, ville dans la bio). Teste aussi les adresses mail probables, GitHub, et ouvre les annuaires | moteurs de recherche, TikTok, profils, Gravatar, GitHub, annuaires |
 | **Email** | serveurs mail, Gravatar, comptes GitHub liés aux commits, mentions web. Avec les *sources sensibles* activées : fuites de données (noms des fuites seulement), logs d'infostealers et sites où l'adresse est inscrite (sans envoyer d'email) | DNS, Gravatar, GitHub, LeakCheck, Hudson Rock, **Holehe** |
 | **Phone** | pays, type de ligne, opérateur, mentions sur le web sous tous les formats, annuaires inversés par pays (Norvège, France, Suède…), signalements d'arnaque | libphonenumber, 1881, Tellows… |
@@ -46,7 +47,7 @@ python osint.py --no-window    serveur seul, l'adresse s'affiche dans le termina
 
 La fiche **Identity** en haut des résultats regroupe tout ce qui a été trouvé par champ. Une valeur vue sur plusieurs sites est mise en évidence (×2, ×3…) : c'est la plus fiable.
 
-Le champ de la page d'accueil reconnaît tout seul ce qu'on tape (pseudo, prénom + nom, email, téléphone, portefeuille, domaine, IP) et lance le bon module.
+Le champ de la page d'accueil reconnaît tout seul ce qu'on tape (pseudo, prénom + nom, email, téléphone, portefeuille, domaine, IP) et lance le bon module. Un pseudo ou un email lance une **Deep Search**.
 
 ## Dossiers d'enquête
 
@@ -69,6 +70,8 @@ Dans l'application : bouton **Settings** en haut, puis coller une des deux clés
 - **Brave Search API** : https://api-dashboard.search.brave.com/register (2000 requêtes par mois gratuites)
 - **Serper.dev** (résultats Google) : https://serper.dev/signup (2500 requêtes offertes)
 
+Sans clé, Instagram, Facebook, Threads, LinkedIn et Reddit sont marqués « impossible à vérifier ». Avec une clé, un pseudo coûte au plus 10 requêtes (2 par réseau, la seconde seulement si la première ne trouve rien).
+
 Les clés restent sur l'ordinateur, dans `~/.trackeye-osint/config.json`.
 
 ## Victime d'une arnaque ?
@@ -84,6 +87,7 @@ Les clés restent sur l'ordinateur, dans `~/.trackeye-osint/config.json`.
 - **Ce qui part sur Internet est visible et choisi** : le module Domain ne visite le site que si on coche *visit the site* (le site voit alors votre IP). Les avatars, captures et cartes restent des boutons tant qu'on ne les charge pas, sauf réglage contraire. Une photo n'est plus envoyée à un service de géocodage. Plus de polices ni d'icônes chargées depuis Google. La bibliothèque de cartes (Leaflet) n'est chargée qu'au moment d'afficher une carte : depuis `osint_app/web/vendor/leaflet/` si on y place `leaflet.js` et `leaflet.css` (fonctionnement 100 % local), sinon depuis unpkg, vérifiée par son empreinte.
 - **Résultats honnêtes** : « ✓ » veut dire que la page de profil a été lue, pas qu'on sait qui tient le compte. Deux moteurs qui trouvent la même page ne comptent pas comme une confirmation (même adresse, même test) : seul le pseudo lu sur la page confirme. Les candidats de Person sont des **pistes** classées, pas des identifications. Une valeur ne compte comme vue deux fois que si deux sites différents l'affichent. Une source bloquée ou limitée est signalée comme « INCOMPLETE » au lieu de passer pour un résultat vide.
 - **Crypto exacte** : montants en entiers par actif, un jeton étant identifié par son réseau et l'adresse complète de son contrat (deux jetons au même symbole ne sont jamais additionnés), identifiants de transaction complets, étiquettes d'explorateur présentées comme telles et pas comme le propriétaire.
+- **Identités probables, pas identifications** : un groupe de comptes de la Deep Search est une hypothèse avec ses indices et ses conflits, présentée comme telle dans l'interface et dans le rapport (section *Probable identities*). Les captures de preuve ont leur propre section (*Evidence captures*) et sont dans les pièces jointes avec le même SHA-256.
 - **Rapports inertes** : générés par le serveur à partir des données du dossier, sans aucun script ni chargement distant, noms uniques. Ils ne s'ouvrent que si on le demande.
 
 Tests (hors réseau, bibliothèque standard) :
@@ -101,8 +105,13 @@ osint_app/
   server.py           serveur HTTP local (127.0.0.1 seulement) + API JSON
   jobs.py             chaque scan tourne dans un thread, les résultats arrivent en direct (Server-Sent Events)
   eye.py              calcule l'œil et l'envoie à la page en flux MJPEG (30 images/s)
+  identity.py         corrélation d'identité : indices pondérés, empreinte des photos de profil, groupes, conflits, chronologie
+  idtime.py           dates de création calculées depuis les identifiants Discord, X et TikTok
+  capture.py          navigateur local en headless (profil vide) : captures de preuve et pages affichées
+  browser.py          trouve Edge, Chrome, Brave ou Chromium
   net.py              requêtes HTTP, DNS-over-HTTPS, recherche web (Brave / Serper), extraction d'indices
-  scans/              username (Maigret + Sherlock), profiles (extracteurs), person, email (Holehe),
+  scans/              deep (Deep Search : rebonds + corrélation + captures), indexed (Instagram, Facebook, Threads,
+                      LinkedIn, Reddit), username (Maigret + Sherlock), profiles (extracteurs), person, email (Holehe),
                       phone, crypto, dorks, photo, network (domaine + IP)
   web/                l'interface : index.html, style.css, app.js, graph.js, framework.js, fx.js
 ```

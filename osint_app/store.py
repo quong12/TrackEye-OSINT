@@ -250,11 +250,11 @@ class Store:
     def ingest(self, case_id: str, module: str, target: str, job_id: str, ev: dict) -> None:
         """Writes one scan event into the case. Events that carry no evidence (progress...) are ignored."""
         t = ev.get("type")
-        if t not in ("start", "hit", "fact", "results", "table", "links", "log", "end", "verify"):
+        if t not in ("start", "hit", "fact", "results", "table", "links", "log", "end", "verify", "identity", "capture"):
             return
         if t == "log" and ev.get("level") not in ("warn", "err"):
             return
-        tkind = MODULE_KIND.get(module, "username")
+        tkind = ("email" if "@" in str(target) else "username") if module == "deep" else MODULE_KIND.get(module, "username")
         with self.tx() as c:
             if not c.execute("SELECT 1 FROM cases WHERE id=?", (case_id,)).fetchone():
                 return                                       # the case was deleted while the scan ran
@@ -280,8 +280,16 @@ class Store:
                                                               else "observed")
                 self._obs(c, case_id, tid, ev.get("field"), ev.get("value"), src, ev.get("url", ""), module, status,
                           job_id)
-            elif t in ("results", "table", "links"):
-                data = {k: ev.get(k) for k in ("items", "rows", "query", "key") if ev.get(k) is not None}
+            elif t in ("results", "table", "links", "identity", "capture"):
+                if t == "identity":
+                    data = {k: ev.get(k) for k in ("n", "score", "confidence", "accounts", "attributes", "evidence",
+                                                   "conflicts") if ev.get(k) is not None}
+                    ev = {**ev, "title": f"Probable identity {ev.get('n')} ({ev.get('confidence')} confidence)"}
+                elif t == "capture":
+                    data = {k: ev.get(k) for k in ("site", "url", "sha", "utc")}
+                    ev = {**ev, "title": f"Capture of {_s(ev.get('url'), 200)}"}
+                else:
+                    data = {k: ev.get(k) for k in ("items", "rows", "query", "key") if ev.get(k) is not None}
                 c.execute("INSERT INTO extracts(case_id, job, module, type, title, data, utc) VALUES(?,?,?,?,?,?,?)",
                           (case_id, job_id, module, t, _s(ev.get("title"), 300),
                            json.dumps(data, ensure_ascii=False)[:500_000], utc()))

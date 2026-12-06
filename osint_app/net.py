@@ -14,6 +14,10 @@ UA = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
 API_UA = "TrackEye-OSINT/1.0 (local research tool)"     # for APIs that ask clients to identify (Nominatim)
 
 session = requests.Session()
+# scans run dozens of threads against the same hosts: a bigger pool than requests' 10
+_adapter = requests.adapters.HTTPAdapter(pool_connections=32, pool_maxsize=64)
+session.mount("https://", _adapter)
+session.mount("http://", _adapter)
 session.headers.update({"User-Agent": UA, "Accept-Language": "en-US,en;q=0.8,fr;q=0.6"})
 
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}")
@@ -288,11 +292,20 @@ def search_brave(query: str, key: str, limit: int = 20) -> List[dict]:
 
 
 def search_serper(query: str, key: str, limit: int = 20) -> List[dict]:
-    r = session.post("https://google.serper.dev/search", json={"q": query, "num": min(limit, 20)},
-                     headers={"X-API-KEY": key, "Content-Type": "application/json"}, timeout=15)
-    r.raise_for_status()
-    return [{"title": x.get("title", ""), "url": x.get("link", ""), "snippet": x.get("snippet", ""), "engine": "Google"}
-            for x in r.json().get("organic", [])]
+    # free Serper accounts refuse num > 10 ("Query pattern not allowed"): ask 10 per page, fetch page 2 if needed
+    out: List[dict] = []
+    for page in (1, 2) if limit > 10 else (1,):
+        r = session.post("https://google.serper.dev/search", json={"q": query, "num": 10, "page": page},
+                         headers={"X-API-KEY": key, "Content-Type": "application/json"}, timeout=15)
+        if page > 1 and not r.ok:
+            break
+        r.raise_for_status()
+        got = r.json().get("organic", [])
+        out += [{"title": x.get("title", ""), "url": x.get("link", ""), "snippet": x.get("snippet", ""), "engine": "Google"}
+                for x in got]
+        if len(got) < 10:
+            break
+    return out[:limit]
 
 
 def _relevant(query: str, r: dict) -> bool:

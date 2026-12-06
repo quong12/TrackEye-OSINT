@@ -17,6 +17,7 @@
   --c-photo: #9ef0ff;
   --c-person: #e6e6e6;
   --c-wallet: #ffb02e;
+  --c-deep: #ff4d6d;
   --ok: #7cffb2;
   --warn: #ffd36e;
   --err: #ff5c5c;
@@ -580,3 +581,31 @@ input { font: inherit; color: inherit; }
 .gx-forms button.on { background: #fff; color: #000; }
 .gx-chart.canvas { margin-top: 18px; }
 .gx-canvas { display: block; width: 100%; }
+
+/* ---------------------------------------------------------------- Deep Search */
+#nav a.nav-deep { color: var(--c-deep); }
+.idents { display: grid; gap: 16px; }
+.ident { border: 1px solid var(--line2); padding: 16px 18px; display: grid; grid-template-columns: 96px 1fr; gap: 6px 20px; }
+.ident.high { border-color: var(--c-deep); box-shadow: 0 0 0 1px rgba(255, 77, 109, .25) inset; }
+.ident > :not(.pic) { grid-column: 2; min-width: 0; }
+.ident .pic { grid-column: 1; grid-row: 1 / span 5; width: 96px; height: 96px; border: 1px solid var(--line); display: grid; place-items: center;
+  font-family: var(--mono); font-size: 10px; color: var(--fg3); overflow: hidden; }
+.ident .pic img { width: 100%; height: 100%; object-fit: cover; }
+.ident .pic .chip { font-size: 10px; padding: 3px 6px; }
+.ident h4 { margin: 0; font-size: 16px; font-weight: 600; display: flex; gap: 14px; align-items: baseline; }
+.ident h4 em { font-style: normal; font-family: var(--mono); font-size: 11px; color: var(--fg3); font-weight: 400; }
+.ident h4 .conf { font-family: var(--mono); font-size: 11px; letter-spacing: .14em; text-transform: uppercase; }
+.ident h4 .conf.high { color: var(--c-deep); } .ident h4 .conf.medium { color: var(--warn); } .ident h4 .conf.low { color: var(--fg3); }
+.ident .accs { display: flex; flex-wrap: wrap; gap: 6px; }
+.ident .accs a { border: 1px solid var(--line); padding: 3px 8px; font-size: 12px; font-family: var(--mono); }
+.ident .accs a:hover { border-color: var(--fg); }
+.ident .accs a i { font-style: normal; color: var(--fg3); }
+.ident ul { margin: 0; padding: 0; list-style: none; font-size: 13px; color: var(--fg2); }
+.ident ul li b { font-family: var(--mono); font-weight: 400; color: var(--ok); display: inline-block; min-width: 30px; }
+.ident ul.conf li { color: var(--warn); }
+.ident ul.conf li::before { content: "≠ "; color: var(--err); }
+.ident dl.kv { font-size: 13px; }
+.caps { display: flex; flex-wrap: wrap; gap: 8px; }
+.caps a { border: 1px solid var(--line); padding: 6px 10px; font-family: var(--mono); font-size: 12px; }
+.caps a:hover { border-color: var(--ok); color: var(--ok); }
+.waves .l-head { color: var(--c-deep); }

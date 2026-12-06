@@ -8,6 +8,10 @@ let STATUS = {};
 
 /* ======================================================================== modules */
 const MODS = {
+  deep: { n: "00", title: "Deep Search", color: "var(--c-deep)", ph: "a username or an email address", btn: "Investigate",
+    a: "One identifier in. An investigation out.", b: "Full scan, then every username and email read on a profile is scanned in turn. Accounts are grouped into probable identities, with the clues.",
+    note: () => "Recursive pivots · identity correlation (same picture, cross-links, names, bios) · account timeline · conflicts · evidence screenshots kept in the case",
+    path: "deep", foundL: "findings", doneL: "checks" },
   username: { n: "01", title: "Username", color: "var(--c-username)", ph: "username, e.g. torvalds", btn: "Investigate",
     a: "One pseudonym, thousands of websites.", b: "Maigret + Sherlock, profile extraction, archives, leaks and web mentions.",
     note: () => `Maigret ${STATUS.maigret_sites || "3000"} sites · Sherlock ${STATUS.sherlock_sites || 400} · 21 profile extractors · Wayback · infostealer logs`,
@@ -65,6 +69,17 @@ function buildModule(name) {
     st.depth.innerHTML = `<option value="quick">quick · 500</option><option value="deep">deep · 1500</option><option value="full">full · all</option>`;
     st.depth.title = "How many Maigret sites to check";
     btn.before(st.depth);
+  }
+  if (name === "deep") {
+    st.depth = h("select", "depth");
+    st.depth.innerHTML = `<option value="1">pivots · 1 level</option><option value="2" selected>pivots · 2 levels</option><option value="3">pivots · 3 levels</option><option value="0">no pivot</option>`;
+    st.depth.title = "How far to follow what is found: 1 = the usernames and emails read on the first profiles, 2 = and those found from them...";
+    btn.before(st.depth);
+    const lab = h("label", "opt");
+    lab.innerHTML = `<input type="checkbox" checked> capture evidence`;
+    lab.title = "Screenshots of the main profiles by your browser (headless, empty profile), kept in the case with their SHA-256. The sites see your IP address, as with any scan.";
+    st.capture = $("input", lab);
+    btn.before(lab);
   }
   if (name === "domain") {
     const lab = h("label", "opt");
@@ -134,7 +149,7 @@ function resetModule(st, target) {
   st.found = st.done = st.total = 0;
   st.blocks = {};
   st.accounts = null; st.map = null; st.leads = null; st.blockN = 0;
-  st.facts = null; st.accByUrl = {};
+  st.facts = null; st.accByUrl = {}; st.children = {};
   st.term.innerHTML = "";
   st.results.innerHTML = "";
   st.bar.style.width = "0%";
@@ -181,6 +196,7 @@ async function run(name, target, opts = {}) {
     target = [options.first, options.last].filter(Boolean).join(" ");
   }
   if (name === "username") options.depth = st.depth.value;
+  if (name === "deep") { options.pivots_depth = +st.depth.value; options.capture = st.capture.checked; options.depth = "quick"; }
   if (name === "domain") options.visit = st.visit.checked;
   if (!target && name !== "ip") { FX.toast("Type a target first"); st.input.focus(); return; }
   if (st.running) return;
@@ -269,7 +285,11 @@ function flushTerm() {
 requestAnimationFrame(flushTerm);
 
 function handle(st, ev) {
+  if (st.name === "deep" && ev.job !== st.job) return handleChild(st, ev);
   switch (ev.type) {
+    case "child": st.children[ev.child] = ev; adopt(ev.child, "deep"); break;
+    case "identity": addIdentity(st, ev); break;
+    case "capture": addCapture(st, ev); break;
     case "log":
       termLine(st, ev.text, ev.level);
       if (!st.total) st.done++;                    // modules without a progress bar count their checks
@@ -300,6 +320,71 @@ function handle(st, ev) {
       if (st.caseId === Cases.id) Cases.reload();        // the saved case is the reference: re-read it
       break;
   }
+}
+
+/* Deep Search: the child scans (the start and every pivot) speak through the Deep view. Only what helps
+   following the investigation is shown; everything is in the case anyway. */
+function handleChild(st, ev) {
+  const c = st.children[ev.job];
+  if (!c) return;
+  const tag = c.depth ? `[${c.target}] ` : "";
+  switch (ev.type) {
+    case "log":
+      if (ev.level !== "dim" || !c.depth) termLine(st, (c.depth ? "    " : "") + tag + ev.text, ev.level);
+      st.done++;
+      break;
+    case "hit":
+      if (ev.kind === "account") addHit(st, { ...ev, meta: { ...ev.meta, via: c.depth ? `pivot ${c.target}` : ev.meta.via } });
+      else st.found++;
+      break;
+    case "fact": if (!c.depth) addFact(st, ev); break;
+    case "table": if (ev.title === "Major platforms") addTable(st, { ...ev, key: `mp:${c.target}`, title: `Major platforms · ${c.target}` }); break;
+    case "image": if (!c.depth) addImage(st, ev); break;
+  }
+}
+
+function addIdentity(st, ev) {
+  const b = block(st, "identities", "Probable identities", "hypotheses, with their clues");
+  if (!st.idents) { st.idents = h("div", "idents"); b.appendChild(st.idents); b.parentNode.insertBefore(b, b.parentNode.firstChild); }
+  const card = h("div", `ident ${ev.confidence}`);
+  const pic = h("div", "pic");
+  if (ev.avatar) pic.appendChild(remoteImg(ev.avatar, "", "profile picture")); else pic.textContent = "no picture";
+  const head = h("h4");
+  head.append(h("span", "", `Identity ${ev.n}`), h("span", `conf ${ev.confidence}`, `${ev.confidence} confidence`),
+    h("em", "", `score ${ev.score} · ${ev.accounts.length} accounts`));
+  const accs = h("div", "accs");
+  for (const a of ev.accounts) {
+    const l = h("a");
+    l.append(document.createTextNode(a.site + " "), h("i", "", a.handle ? "@" + a.handle : ""));
+    l.title = a.url + (a.name ? `\n${a.name}` : "") + (a.depth ? `\nfound by a pivot (level ${a.depth})` : "");
+    l.addEventListener("click", () => openExternal(a.url));
+    accs.appendChild(l);
+  }
+  const dl = h("dl", "kv");
+  for (const [field, vals] of Object.entries(ev.attributes || {})) {
+    dl.appendChild(h("dt", "", field));
+    dl.appendChild(h("dd", "", vals.map(([v, sites]) => `${v}  (${sites.join(", ")})`).join("\n")));
+  }
+  const why = h("ul");
+  for (const e of ev.evidence) { const li = h("li"); li.append(h("b", "", `+${e.weight}`), document.createTextNode(" " + e.text)); why.appendChild(li); }
+  card.append(pic, head, accs, why);
+  if (ev.conflicts && ev.conflicts.length) {
+    const cf = h("ul", "conf");
+    ev.conflicts.forEach((t) => cf.appendChild(h("li", "", t)));
+    card.appendChild(cf);
+  }
+  if (dl.childElementCount) card.appendChild(dl);
+  card.title = "A hypothesis: these accounts share the clues listed. It is not an identification.";
+  st.idents.appendChild(card);
+}
+
+function addCapture(st, ev) {
+  const b = block(st, "captures", "Evidence captures", "saved in the case · click to download");
+  if (!st.caps) { st.caps = h("div", "caps"); b.appendChild(st.caps); }
+  const a = h("a", "", `${ev.site}  ·  sha256 ${String(ev.sha).slice(0, 12)}…`);
+  a.href = `/api/cases/${encodeURIComponent(ev.case)}/files/${encodeURIComponent(ev.sha)}`;
+  a.title = `${ev.url}\ncaptured ${ev.utc} UTC by your browser (headless, empty profile)\nsha256 ${ev.sha}`;
+  st.caps.appendChild(a);
 }
 
 function block(st, key, title, extra = "") {
@@ -347,10 +432,12 @@ function addHit(st, ev) {
     $("b", a).textContent = ev.label;
     $("span", a).textContent = ev.meta.recovery || ev.meta.phone ? [ev.meta.recovery, ev.meta.phone].filter(Boolean).join(" · ") : ev.url.replace(/^https?:\/\//, "");
     if (ev.meta.recovery || ev.meta.phone) $("span", a).classList.add("rec");
-    $("em", a).textContent = ev.meta.lead ? `lead ${ev.meta.score ?? ""}` : ev.meta.verified ? "✓" : ev.meta.via ? String(ev.meta.via).split(/[ ,]/)[0] : "";
-    if (ev.meta.verified && !ev.meta.lead) a.classList.add("ok");
+    $("em", a).textContent = ev.meta.lead ? `lead ${ev.meta.score ?? ""}` : ev.meta.verified ? "✓" : ev.meta.indexed ? "✓ index" : ev.meta.via ? String(ev.meta.via).split(/[ ,]/)[0] : "";
+    if ((ev.meta.verified || ev.meta.indexed) && !ev.meta.lead) a.classList.add("ok");
     a.title = `${ev.url}${ev.meta.via ? "\nfound by " + ev.meta.via : ""}` +
-      (ev.meta.lead ? `\nLEAD, not an identification: ${ev.meta.why || ""}` : ev.meta.verified ? "\n✓ = the profile page was read (the account exists). It says nothing about who runs it." : "");
+      (ev.meta.lead ? `\nLEAD, not an identification: ${ev.meta.why || ""}`
+        : ev.meta.verified ? "\n✓ = the profile page was read (the account exists). It says nothing about who runs it."
+        : ev.meta.indexed ? `\n✓ index = ${ev.meta.engine || "the search engine"} has this profile in its index (it existed at the last crawl; the page itself is walled when logged out). Seen at: ${ev.meta.evidence || ev.url}. It says nothing about who runs it.` : "");
     st.accByUrl[ev.url] = a;
     a.addEventListener("click", () => openExternal(ev.url));
     st.accounts.appendChild(a);
@@ -629,14 +716,14 @@ function initOmni() {
   const input = $("#omni-input"), tag = $("#omni-detect");
   input.addEventListener("input", () => {
     const k = detect(input.value);
-    tag.textContent = k ? `→ ${k}` : "";
+    tag.textContent = k ? (k === "username" || k === "email" ? `→ deep search (${k})` : `→ ${k}`) : "";
     tag.style.color = k ? MODS[k].color : "";
   });
   $("#omni").addEventListener("submit", (e) => {
     e.preventDefault();
     const k = detect(input.value);
     if (!k) return FX.toast("Not sure what that is. Pick a module in the menu.");
-    pivot(k, input.value.trim(), true);
+    pivot(k === "username" || k === "email" ? "deep" : k, input.value.trim(), true);
   });
 }
 

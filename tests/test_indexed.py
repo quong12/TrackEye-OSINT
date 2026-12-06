@@ -1,0 +1,185 @@
+"""Offline tests for walled platforms (Instagram, Facebook, Threads, LinkedIn, Reddit) and the coverage table.
+Run from the osint/ folder:  python -m unittest discover -s tests -v"""
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from osint_app.scans import indexed, username                  # noqa: E402
+
+IG_RESULTS = [
+    {"url": "https://www.instagram.com/jdoe.photo/", "title": "Other (@jdoe.photo) • Instagram photos and videos",
+     "snippet": "12 followers"},
+    {"url": "https://www.instagram.com/jdoe/", "title": "Jean Doe (@jdoe) • Instagram photos and videos",
+     "snippet": "1,234 followers · 210 following · 57 posts · Lyon 🇫🇷 photographe, @jd_backup"},
+]
+
+
+def fake(results, engine="Google"):
+    return lambda q: (results, engine)
+
+
+class Lookup(unittest.TestCase):
+    def test_exact_profile_is_found_with_what_the_index_shows(self):
+        r = indexed.lookup("Instagram", "jdoe", fake(IG_RESULTS))
+        self.assertEqual(r["status"], "found")
+        self.assertEqual(r["url"], "https://www.instagram.com/jdoe/")
+        self.assertEqual(r["name"], "Jean Doe")
+        self.assertEqual(r["extra"]["followers"], "1,234")
+        self.assertEqual(r["extra"]["posts"], "57")
+        self.assertIn("@jd_backup", r["bio"])
+
+    def test_longer_username_is_not_a_match(self):
+        r = indexed.lookup("Instagram", "jdoe", fake(IG_RESULTS[:1]))
+        self.assertEqual(r["status"], "absent")
+
+    def test_a_post_of_the_account_proves_it_exists(self):
+        res = [{"url": "https://www.instagram.com/jdoe/p/Cx12ab/", "title": "Jean on Instagram", "snippet": ""}]
+        r = indexed.lookup("Instagram", "jdoe", fake(res))
+        self.assertEqual((r["status"], r["kind"]), ("found", "post"))
+        self.assertIsNone(r["name"])                          # a post title is not the profile's name
+
+    def test_second_query_catches_what_the_first_missed(self):
+        asked = []
+
+        def search(q):
+            asked.append(q)
+            return ([], "Google") if len(asked) == 1 else ([dict(IG_RESULTS[1], url="https://www.instagram.com/jdoe/?hl=en")], "Google")
+        r = indexed.lookup("Instagram", "jdoe", search)
+        self.assertEqual((r["status"], r["name"], len(asked)), ("found", "Jean Doe", 2))
+
+    def test_a_post_is_kept_when_the_second_query_finds_nothing(self):
+        post = [{"url": "https://www.instagram.com/jdoe/reel/Ab1/", "title": "", "snippet": ""}]
+        answers = iter([(post, "Google"), ([], "Google")])
+        self.assertEqual(indexed.lookup("Instagram", "jdoe", lambda q: next(answers))["kind"], "post")
+
+    def test_no_engine_answer_is_unchecked_not_absent(self):
+        r = indexed.lookup("Instagram", "jdoe", lambda q: (None, ""))
+        self.assertEqual(r["status"], "unchecked")
+
+    def test_other_hosts_never_match(self):
+        res = [{"url": "https://www.picuki.com/profile/jdoe", "title": "jdoe", "snippet": ""},
+               {"url": "https://instagram.com.evil.example/jdoe/", "title": "x", "snippet": ""}]
+        self.assertEqual(indexed.lookup("Instagram", "jdoe", fake(res))["status"], "absent")
+
+    def test_platform_paths(self):
+        cases = {"Threads": "https://www.threads.net/@jdoe", "LinkedIn": "https://fr.linkedin.com/in/jdoe",
+                 "Reddit": "https://www.reddit.com/u/jdoe/", "Facebook": "https://www.facebook.com/jdoe"}
+        for platform, url in cases.items():
+            with self.subTest(platform=platform):
+                r = indexed.lookup(platform, "jdoe", fake([{"url": url, "title": "Jean Doe - x", "snippet": ""}]))
+                self.assertEqual(r["status"], "found")
+
+    def test_platform_name_is_not_a_person_name(self):
+        res = [{"url": "https://www.facebook.com/jdoe", "title": "Log in | Facebook", "snippet": ""}]
+        self.assertIsNone(indexed.lookup("Facebook", "jdoe", fake(res))["name"])
+
+    def test_walled_host(self):
+        self.assertEqual(indexed.walled_host("https://m.facebook.com/jdoe"), "Facebook")
+        self.assertEqual(indexed.walled_host("https://www.threads.net/@jdoe"), "Threads")
+        self.assertIsNone(indexed.walled_host("https://github.com/jdoe"))
+
+
+IG_PAGE = ('<html><head><title>Jean Doe (@jdoe) • Instagram photos and videos</title>'
+           '<meta property="og:title" content="Jean Doe (@jdoe) &#x2022; Instagram photos and videos">'
+           '<meta property="og:description" content="1,234 Followers, 210 Following, 57 Posts - See Instagram photos and videos from Jean Doe (@jdoe)">'
+           '<meta property="og:image" content="https://cdn.example/p.jpg"></head></html>')
+
+
+class Rendered(unittest.TestCase):
+    def test_rendered_instagram_profile(self):
+        r = indexed.from_render("Instagram", "jdoe", IG_PAGE)
+        self.assertEqual((r["status"], r["name"], r["engine"]), ("found", "Jean Doe", "your browser"))
+        self.assertEqual(r["extra"]["followers"], "1,234")
+        self.assertEqual(r["avatar"], "https://cdn.example/p.jpg")
+
+    def test_explicit_absence_and_login_walls(self):
+        gone = "<title>Profile isn't available • Instagram</title>"
+        self.assertEqual(indexed.from_render("Instagram", "jdoe", gone)["status"], "absent")
+        self.assertEqual(indexed.from_render("Facebook", "jdoe", "<title>Log into Facebook</title>")["status"], "unchecked")
+        self.assertEqual(indexed.from_render("Threads", "jdoe", "<title>Threads • Log in</title>")["status"], "unchecked")
+        self.assertEqual(indexed.from_render("Instagram", "jdoe", "")["status"], "unchecked")
+
+    def test_another_account_in_the_title_is_not_a_match(self):
+        page = IG_PAGE.replace("@jdoe", "@jdoe2")
+        self.assertNotEqual(indexed.from_render("Instagram", "jdoe", page)["status"], "found")
+
+    def test_facebook_reads_the_page_title(self):
+        page = ('<title>Jean Doe | Facebook</title><meta property="og:title" content="Jean Doe">'
+                '<meta property="og:description" content="Jean Doe. 120 followers · 3 talking about this.">')
+        r = indexed.from_render("Facebook", "jdoe", page)
+        self.assertEqual((r["status"], r["name"], r["extra"].get("followers")), ("found", "Jean Doe", "120"))
+
+    def test_index_first_then_the_page(self):
+        calls = []
+        render = lambda p, u: calls.append(p) or indexed.from_render(p, u, IG_PAGE)     # noqa: E731
+        r = indexed.lookup("Instagram", "jdoe", fake([]), render)
+        self.assertEqual((r["status"], r["engine"], calls), ("found", "your browser", ["Instagram"]))
+        calls.clear()
+        r = indexed.lookup("Instagram", "jdoe", fake(IG_RESULTS), render)
+        self.assertEqual((r["engine"], calls), ("Google", []))          # indexed: the browser is not started
+
+
+class Serper(unittest.TestCase):
+    def test_free_plan_is_never_asked_more_than_10_per_page(self):
+        from osint_app import net
+        sent = []
+
+        class R:
+            ok = True
+
+            def __init__(self, n):
+                self.n = n
+
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"organic": [{"title": "t", "link": f"https://e.com/{i}", "snippet": ""} for i in range(self.n)]}
+
+        old = net.session.post
+        net.session.post = lambda url, json=None, **k: (sent.append(json), R(10 if json["page"] == 1 else 4))[1]
+        try:
+            got = net.search_serper("q", "key", 20)
+        finally:
+            net.session.post = old
+        self.assertTrue(all(j["num"] <= 10 for j in sent))
+        self.assertEqual(len(got), 14)
+
+
+class Job:
+    def __init__(self):
+        self.events = []
+
+    def __getattr__(self, name):
+        return lambda *a, **k: self.events.append((name, a, k))
+
+
+class Engines(unittest.TestCase):
+    def test_engine_claims_on_walled_sites_are_not_listed(self):
+        job = Job()
+        run = username.Run(job, "jdoe")
+        self.assertFalse(run.account("Instagram", "https://instagram.com/jdoe", "sherlock"))
+        self.assertEqual(run.accounts, {})
+        self.assertEqual(run.walled, {"Instagram": {"sherlock"}})
+        self.assertTrue(run.account("Instagram", "https://www.instagram.com/jdoe/", "search index", meta={"indexed": True}))
+
+    def test_coverage_never_says_absent_for_an_unchecked_site(self):
+        job = Job()
+        run = username.Run(job, "jdoe")
+        run.coverage = {"Instagram": ("found", "profile in the Google index"), "TikTok": ("unchecked", "blocked by the site"),
+                        "GitHub": ("absent", "no profile page")}
+        username.coverage(run)
+        rows = dict(next(e[1][1] for e in job.events if e[0] == "table"))
+        self.assertTrue(rows["Instagram"].startswith("✓"))
+        self.assertTrue(rows["TikTok"].startswith("?"))
+        self.assertTrue(rows["GitHub"].startswith("—"))
+        self.assertTrue(rows["Reddit"].startswith("?"))       # never checked: unknown, not absent
+        self.assertTrue(any(e[0] == "log" and "INCOMPLETE" in e[1][0] for e in job.events))
+
+
+if __name__ == "__main__":
+    unittest.main()

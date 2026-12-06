@@ -17,7 +17,6 @@ import argparse
 import json
 import os
 import platform
-import shutil
 import subprocess
 import sys
 import urllib.request
@@ -62,29 +61,7 @@ def already_running(url: str) -> bool:
         return False
 
 
-def find_browser() -> str | None:
-    """A Chromium-based browser that can open an 'app' window (no tabs, no address bar)."""
-    system = platform.system()
-    if system == "Windows":
-        roots = [os.environ.get(v, "") for v in ("PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA")]
-        rels = [r"Microsoft\Edge\Application\msedge.exe", r"Google\Chrome\Application\chrome.exe",
-                r"BraveSoftware\Brave-Browser\Application\brave.exe", r"Chromium\Application\chrome.exe"]
-        for rel in rels:
-            for root in roots:
-                path = os.path.join(root, rel)
-                if root and os.path.isfile(path):
-                    return path
-    elif system == "Darwin":
-        for app in ("Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium"):
-            path = f"/Applications/{app}.app/Contents/MacOS/{app}"
-            if os.path.isfile(path):
-                return path
-    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge",
-                 "microsoft-edge-stable", "brave-browser", "brave", "vivaldi"):
-        path = shutil.which(name)
-        if path:
-            return path
-    return None
+from osint_app.browser import find_browser            # noqa: E402  (shared with evidence captures)
 
 
 def open_window(url: str, fullscreen: bool, plain: bool) -> bool:

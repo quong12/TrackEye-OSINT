@@ -1,7 +1,8 @@
 """The scan modules. Each run(job, target, opts) streams its findings through the job."""
-from . import crypto, dorks, email, network, person, phone, photo, username
+from . import crypto, deep, dorks, email, network, person, phone, photo, username
 
 MODULES = {
+    "deep": deep.run,
     "username": username.run,
     "person": person.run,
     "email": email.run,

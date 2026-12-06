@@ -236,6 +236,22 @@ def render_dossier(d: dict, redact=None, snapshot: str = "", when: str = "") -> 
     open_ = [r for r in rels if r["status"] == "open" and not auto(r)]
     auto_open = sum(1 for r in rels if r["status"] == "open" and auto(r))
     rel_head = ["From", "Relation", "To", "Evidence", "Reason / notes"]
+    idents = []
+    for x in d.get("extracts") or []:
+        if x.get("type") != "identity" or not isinstance(x.get("data"), dict):
+            continue
+        g = x["data"]
+        accs = "<br>".join(f"{_e(R.text(a.get('site')))} · {R.link(a.get('url') or '')}"
+                           + (f" · {_e(R.field('Name', a.get('name')))}" if a.get("name") else "")
+                           for a in g.get("accounts") or [])
+        why = "<br>".join(f"+{int(e.get('weight') or 0)} {_e(R.field('Name', e.get('text')) if e.get('kind') == 'name' else R.text(e.get('text')))}"
+                          for e in g.get("evidence") or [])
+        conf = "<br>".join(_e(R.field("Name", c) if c.startswith("Names") else R.text(c)) for c in g.get("conflicts") or [])
+        idents.append(f"<tr><td>{_e(g.get('n'))}</td><td>{_e(g.get('confidence'))} · {_e(g.get('score'))}</td>"
+                      f"<td>{accs}</td><td>{why}</td><td>{conf or '<span class=t2>none</span>'}</td></tr>")
+    captures = [f"<tr><td>{_e(R.text(x['data'].get('site')))}</td><td>{R.link(x['data'].get('url') or '')}</td>"
+                f"<td class=t2>{_e(x['data'].get('sha'))}</td><td class=t2>{_e(x['data'].get('utc'))}</td></tr>"
+                for x in d.get("extracts") or [] if x.get("type") == "capture" and isinstance(x.get("data"), dict)]
     files = [f"<tr><td>{_e('[hidden]' if 'files' in R.on else f['name'])}</td><td>{f['size']:,} bytes</td>"
              f"<td>{_e(f['mime'])}</td><td class=t2>{_e(f['sha256'])}</td><td class=t2>{_e(f['imported_utc'])}</td></tr>"
              for f in d["files"]]
@@ -256,6 +272,13 @@ def render_dossier(d: dict, redact=None, snapshot: str = "", when: str = "") -> 
          + _table(rel_head, rel_rows(open_), "No open relation drawn by hand.")
          + (f"<p class=dim>{auto_open} automatic links (target → what a scan found) are kept in the JSON export.</p>"
             if auto_open else "")),
+        ("Probable identities", "Accounts grouped by Deep Search because they share named clues (same picture, links "
+                                "between them, same name...). Each clue and its weight is listed; conflicts are values "
+                                "that cannot both be true. A hypothesis to check, not an identification.",
+         _table(["#", "Confidence · score", "Accounts", "Clues", "Conflicts"], idents, "No Deep Search grouping.")),
+        ("Evidence captures", "Screenshots of public pages taken by a local browser with an empty profile (what a "
+                              "logged-out visitor saw at that time). The file is in Attachments under the same SHA-256.",
+         _table(["Site", "Page", "SHA-256", "Captured (UTC)"], captures, "No capture.")),
         ("Decisions", "Relations the investigator confirmed or rejected, with the reason given.",
          _table(rel_head, rel_rows(confirmed), "Nothing confirmed.") + _table(rel_head, rel_rows(rejected), "Nothing rejected.")),
     ]
