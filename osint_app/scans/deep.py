@@ -146,7 +146,7 @@ def _child_scan(job: Job, inv: Inventory, kind: str, value: str, depth: int, roo
     status = "done"
     try:
         if module == "email":
-            email_scan.run(child, value, {"holehe": root})
+            email_scan.run(child, value, {"holehe": root, "userscanner": root})
         else:
             username_scan.run(child, value, {"depth": opts.get("depth", "quick"), "light": not root,
                                              "sherlock": root})

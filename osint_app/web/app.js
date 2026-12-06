@@ -21,7 +21,7 @@ const MODS = {
     note: () => "Finds usernames that do not spell the name (jean_jcq22): display-name search, the country's flag, abbreviations, numbers.", path: "people", foundL: "findings", doneL: "checks" },
   email: { n: "03", title: "Email", color: "var(--c-email)", ph: "name@example.com", btn: "Investigate",
     a: "An address opens more doors than it should.", b: "Breaches, infostealer logs, GitHub commits, Gravatar, then Holehe and user-scanner on every site.",
-    note: () => `LeakCheck · Hudson Rock · Gravatar · Holehe ${STATUS.holehe_sites || 100} + user-scanner ${STATUS.userscanner_sites || 170} sites · no email is sent`, path: "holehe", foundL: "findings", doneL: "websites" },
+    note: () => `LeakCheck · Hudson Rock · Gravatar · Holehe ${STATUS.holehe_sites || 100} + user-scanner ${STATUS.userscanner_sites || 170} sites · no email is sent`, path: "email", foundL: "findings", doneL: "websites" },
   phone: { n: "04", title: "Phone", color: "var(--c-phone)", ph: "+47 912 34 567", btn: "Investigate",
     a: "A number carries its country, its line type and its carrier.", b: "libphonenumber, web mentions in every format, reverse directories, scam reports.",
     note: () => "Without a + prefix the number is read as French.", path: "phoneinfo", foundL: "findings", doneL: "checks" },
@@ -87,6 +87,21 @@ function buildModule(name) {
     lab.title = "Reads the site's pages (contacts, wallets, trackers). The site will see your IP address.";
     st.visit = $("input", lab);
     btn.before(lab);
+  }
+  if (name === "email") {
+    st.tools = {};
+    for (const [key, label, tip] of [
+      ["holehe", "holehe", "Holehe: 'forgot password' probes on about 120 sites. No longer maintained, many probes are out of date."],
+      ["userscanner", "user-scanner", "user-scanner: sign-up / login checks on about 170 more sites. Maintained."]]) {
+      const lab = h("label", "opt");
+      lab.innerHTML = `<input type="checkbox"> ${label}`;
+      lab.title = tip + " Needs the sensitive sources (Settings). No email is sent to the address.";
+      const box = $("input", lab);
+      box.checked = localStorage.getItem("trackeye.email." + key) !== "0";
+      box.addEventListener("change", () => localStorage.setItem("trackeye.email." + key, box.checked ? "1" : "0"));
+      st.tools[key] = box;
+      btn.before(lab);
+    }
   }
   if (name === "dorks") {
     st.dorkList = h("div", "dork-list");
@@ -198,6 +213,7 @@ async function run(name, target, opts = {}) {
   if (name === "username") options.depth = st.depth.value;
   if (name === "deep") { options.pivots_depth = +st.depth.value; options.capture = st.capture.checked; options.depth = "quick"; }
   if (name === "domain") options.visit = st.visit.checked;
+  if (name === "email") { options.holehe = st.tools.holehe.checked; options.userscanner = st.tools.userscanner.checked; }
   if (!target && name !== "ip") { FX.toast("Type a target first"); st.input.focus(); return; }
   if (st.running) return;
   if (name !== "person") st.input.value = target;

@@ -161,9 +161,13 @@ def run(job: Job, email: str, opts: dict) -> None:
     job.check()
 
     # -- Holehe ------------------------------------------------------------------------------
-    if sensitive and opts.get("holehe", True):
-        seen = holehe(job, email)
-        user_scanner(job, email, seen)
+    use_holehe, use_uscan = bool(opts.get("holehe", True)), bool(opts.get("userscanner", True))
+    if sensitive and (use_holehe or use_uscan):
+        seen = holehe(job, email) if use_holehe else set()
+        if use_uscan:
+            user_scanner(job, email, seen)
+    elif sensitive:
+        job.log("[i] Holehe and user-scanner unticked: no site was asked about the address", "dim")
     job.links("Go further", [
         {"label": "Have I Been Pwned", "url": f"https://haveibeenpwned.com/account/{email}"},
         {"label": "Epieos", "url": "https://epieos.com/"},
