@@ -14,7 +14,7 @@ const MODS = {
     path: "deep", foundL: "findings", doneL: "checks" },
   username: { n: "01", title: "Username", color: "var(--c-username)", ph: "username, e.g. torvalds", btn: "Investigate",
     a: "One pseudonym, thousands of websites.", b: "Maigret + Sherlock, profile extraction, archives, leaks and web mentions.",
-    note: () => `Maigret ${STATUS.maigret_sites || "3000"} sites · Sherlock ${STATUS.sherlock_sites || 400} · 21 profile extractors · Wayback · infostealer logs`,
+    note: () => `Maigret ${STATUS.maigret_sites || "3000"} sites · Sherlock ${STATUS.sherlock_sites || 400} · WhatsMyName ~580 · 21 profile extractors · Wayback · infostealer logs`,
     path: "maigret", foundL: "findings", doneL: "checks" },
   person: { n: "02", title: "Person", color: "var(--c-person)", ph: "", btn: "Search",
     a: "A real name, turned into usernames, emails and records.", b: "Username and email guesses checked live, name-matched profiles, directories, web.",

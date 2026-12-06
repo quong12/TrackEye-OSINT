@@ -12,11 +12,11 @@ import os
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from .. import capture, net
 from ..jobs import Cancelled, Job
-from . import indexed, profiles
+from . import indexed, profiles, wmn
 
 _sites_lock = threading.Lock()
 _sites_cache: dict = {}
@@ -415,6 +415,43 @@ def run_sherlock(run: Run, timeout: int) -> None:
         pass
 
 
+def run_wmn(run: Run) -> None:
+    """WhatsMyName: ~650 sites, each judged on two markers (status code and a string of the page)."""
+    job, u = run.job, run.u
+    data = wmn.load()
+    if not data:
+        job.log("[~] WhatsMyName list unavailable (no network and no saved copy)", "warn")
+        return
+    todo, walled = wmn.sites(data)
+    with run.lock:
+        run.total += len(todo)
+    job.log(f"[*] WhatsMyName  ::  {len(todo)} sites, two markers each ({len(walled)} behind an anti-bot service "
+            "are not probed)", "head")
+    unknown = []
+
+    def one(site):
+        if job.cancel.is_set():
+            return site, "unknown", ""
+        return (site, *wmn.check(site, u))
+
+    with ThreadPoolExecutor(24) as pool:
+        for site, verdict, url in pool.map(one, todo):
+            run.tick()
+            if verdict == "found":
+                if run.account(site["name"], url, "whatsmyname", verified=True, meta={"category": site.get("cat")}):
+                    job.log(f"[+] {site['name']:<22} {url}", "ok")
+            elif verdict == "unknown":
+                unknown.append(site["name"])
+    if unknown:
+        job.log(f"[i] WhatsMyName: {len(unknown)} site(s) gave an unclear answer (changed page, error, slow): "
+                + ", ".join(sorted(unknown)[:40]) + (" ..." if len(unknown) > 40 else ""), "dim")
+    if walled:
+        job.links("Behind an anti-bot service: check by hand in your browser",
+                  [{"label": s["name"], "url": (s.get("uri_pretty") or s["uri_check"]).replace(
+                      "{account}", quote(wmn.account_name(s, u), safe=""))} for s in walled
+                   if (s.get("uri_pretty") or s["uri_check"]).startswith("https://")][:70])
+
+
 VERIFY_MAX = 400
 
 
@@ -542,6 +579,8 @@ def run(job: Job, username: str, opts: dict) -> None:
                threading.Thread(target=run_indexed, args=(r,), daemon=True)]
     if not light:
         threads.append(threading.Thread(target=run_maigret, args=(r, DEPTHS.get(depth, 1500)), daemon=True))
+    if not light and opts.get("wmn", True):
+        threads.append(threading.Thread(target=run_wmn, args=(r,), daemon=True))
     if opts.get("sherlock", True) and not light:
         threads.append(threading.Thread(target=run_sherlock, args=(r, int(opts.get("timeout", 15))), daemon=True))
     side = threading.Thread(target=(lambda: wayback(r)) if light else (lambda: (infostealer(r), wayback(r), mentions(r))),
@@ -563,7 +602,7 @@ def run(job: Job, username: str, opts: dict) -> None:
             + (f"; {both} reported by two engines but not confirmed: same URL, same test" if both else "") + ")", "head")
     job.table("Summary", [["Username", username], ["Accounts found", len(accounts)], ["Name read on the page", sure],
                           ["Two engines, unconfirmed", both or None],
-                          ["Engines", "profiles, search index, Maigret, Sherlock"], ["Checks run", r.total]])
+                          ["Engines", "profiles, search index, Maigret, Sherlock, WhatsMyName"], ["Checks run", r.total]])
     if light:
         return
     job.links("Try close variants (scammers often add a character)",

@@ -196,3 +196,44 @@ class HoleheStatus(unittest.TestCase):
         self.assertEqual(_probe_status([{"rateLimit": True}], [403], ""), "blocked")
         self.assertEqual(_probe_status([], [403], "KeyError"), "blocked")
         self.assertEqual(_probe_status([{"rateLimit": True}], [], ""), "unreachable")
+
+
+class WhatsMyName(unittest.TestCase):
+    SITE = {"name": "Ex", "uri_check": "https://ex.example/u/{account}", "e_code": 200, "e_string": "profile-card",
+            "m_code": 404, "m_string": "Not found", "cat": "social"}
+
+    def test_both_markers_are_needed(self):
+        from osint_app.scans import wmn
+        self.assertEqual(wmn.judge(self.SITE, 200, "<div class=profile-card>"), "found")
+        self.assertEqual(wmn.judge(self.SITE, 200, "<html>home page</html>"), "unknown")     # 200 alone is not enough
+        self.assertEqual(wmn.judge(self.SITE, 404, "Not found"), "missing")
+        self.assertEqual(wmn.judge(self.SITE, 429, "slow down"), "unknown")
+
+    def test_protected_nsfw_and_invalid_sites_are_not_probed(self):
+        from osint_app.scans import wmn
+        data = {"sites": [self.SITE, {**self.SITE, "name": "P", "protection": ["cloudflare"]},
+                          {**self.SITE, "name": "N", "cat": "xx NSFW xx"}, {**self.SITE, "name": "V", "valid": False},
+                          {**self.SITE, "name": "H", "uri_check": "http://ex.example/{account}"}]}
+        todo, walled = wmn.sites(data)
+        self.assertEqual([s["name"] for s in todo], ["Ex"])
+        self.assertEqual([s["name"] for s in walled], ["P"])
+
+    def test_bad_characters_are_stripped(self):
+        from osint_app.scans import wmn
+        self.assertEqual(wmn.account_name({"strip_bad_char": "."}, "jean.doe"), "jeandoe")
+
+    def test_saved_copy_is_used_offline_and_junk_is_refused(self):
+        import json as _json
+        import tempfile as _tf
+        from osint_app.scans import wmn
+        d = _tf.mkdtemp()
+        path = os.path.join(d, "wmn.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            _json.dump({"sites": [self.SITE] * 60}, fh)
+        wmn._data = None
+        self.assertEqual(len(wmn.load(path, fetch=False)["sites"]), 60)
+        wmn._data = None
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write('{"sites": []}')
+        self.assertIsNone(wmn.load(path, fetch=False))
+        wmn._data = None

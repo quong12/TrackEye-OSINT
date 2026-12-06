@@ -282,6 +282,10 @@ def holehe(job: Job, email: str) -> None:
     if groups["blocked"]:
         job.log(f"[~] anti-bot wall, refuses any automated check ({len(groups['blocked'])}): "
                 f"{', '.join(groups['blocked'])}  -> check them by hand in your browser", "warn")
+    if groups["blocked"] or groups["limited"]:
+        job.links("Not checked automatically: try 'forgot password' by hand in your browser",
+                  [{"label": site, "url": f"https://{site}"} for site in groups["blocked"] + groups["limited"]
+                   if re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", site)])
     if groups["unreachable"]:
         job.log(f"[i] no answer ({len(groups['unreachable'])}): {', '.join(groups['unreachable'])}", "dim")
     if groups["broken"]:
