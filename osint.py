@@ -41,7 +41,7 @@ def say(tag: str, text: str, color: str = GREY) -> None:
 def check_requirements() -> bool:
     missing = []
     for module, package in (("requests", "requests"), ("PIL", "pillow"), ("sherlock_project", "sherlock-project"),
-                            ("holehe", "holehe"), ("maigret", "maigret"), ("phonenumbers", "phonenumbers"), ("numpy", "numpy"),
+                            ("holehe", "holehe"), ("user_scanner", "user-scanner"), ("maigret", "maigret"), ("phonenumbers", "phonenumbers"), ("numpy", "numpy"),
                             ("pygame", "pygame")):
         try:
             __import__(module)

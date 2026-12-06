@@ -67,7 +67,7 @@ def status() -> dict:
             "app": APP_NAME, "version": __version__,
             "os": f"{platform.system()} {platform.release()}", "python": platform.python_version(),
             "sherlock": username.sherlock_version(), "sherlock_sites": sites,
-            "holehe_sites": email.holehe_count(),
+            "holehe_sites": email.holehe_count(), "userscanner_sites": email.userscanner_count(),
             "maigret": username.maigret_version(), "maigret_sites": username.maigret_count(),
         })
     from . import net

@@ -1,7 +1,10 @@
-"""Email: mail server checks, Gravatar profile, then Holehe ("forgot password" probes on 120 sites)."""
+"""Email: mail server checks, Gravatar profile, then Holehe and user-scanner (sign-up / login / reset probes)."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import importlib.util
+import inspect
 import re
 import time
 from types import SimpleNamespace
@@ -159,7 +162,8 @@ def run(job: Job, email: str, opts: dict) -> None:
 
     # -- Holehe ------------------------------------------------------------------------------
     if sensitive and opts.get("holehe", True):
-        holehe(job, email)
+        seen = holehe(job, email)
+        user_scanner(job, email, seen)
     job.links("Go further", [
         {"label": "Have I Been Pwned", "url": f"https://haveibeenpwned.com/account/{email}"},
         {"label": "Epieos", "url": "https://epieos.com/"},
@@ -192,14 +196,15 @@ def _probe_status(results: list, http_codes: list, error: str) -> str:
     return "broken"
 
 
-def holehe(job: Job, email: str) -> None:
+def holehe(job: Job, email: str) -> set:
+    """Returns the sites it found the address on (as site_key), so user-scanner does not report them twice."""
     try:
         import httpx
         import trio
         from holehe.core import get_functions, import_submodules
     except ImportError:
         job.log("[!] Holehe is not installed:  pip install holehe", "err")
-        return
+        return set()
     websites = [w for w in get_functions(import_submodules("holehe.modules"), SimpleNamespace(nopasswordrecovery=True))
                 if not any(n in str(w) for n in NOISY)]
     total = len(websites)
@@ -298,4 +303,184 @@ def holehe(job: Job, email: str) -> None:
                          ["Probe out of date (unknown)", len(groups["broken"]) or None]])
     checked = len(groups["registered"]) + len(groups["free"])
     job.log(f"[=] email registered on {len(groups['registered'])} of {checked} websites that answered"
+            f" ({total - checked} could not be checked)", "head")
+    return {site_key(s) for s in groups["registered"]}
+
+
+# -- user-scanner ----------------------------------------------------------------------------------
+# Holehe has not been updated since 2023 and many of its probes no longer understand the sites.
+# user-scanner (kaifcodec) is maintained and covers 200+ other sites, by category. Its "loud" modules,
+# the ones that make the site send the target an email, are never run.
+
+USCAN_AT_ONCE = 10
+USCAN_TIMEOUT = 25            # seconds for one site, all requests included
+_USCAN_MODS: list = []
+
+
+def site_key(name: str) -> str:
+    """'www.Instagram.com', 'instagram.com' and 'Instagram' are the same site."""
+    n = (name or "").lower().strip()
+    n = re.sub(r"^https?://", "", n).split("/")[0]
+    n = n[4:] if n.startswith("www.") else n
+    if "." in n:
+        n = n.rsplit(".", 1)[0]
+    return re.sub(r"[^a-z0-9]", "", n)
+
+
+def _uscan_modules() -> list:
+    """(site, category, validate function) for every email module that does not alert the target.
+    Loaded one file at a time: a module that fails to import is left out, it does not stop the others."""
+    if _USCAN_MODS:
+        return _USCAN_MODS
+    from user_scanner.core.helpers import get_scan_func, get_site_name, is_loud, load_categories
+    for cat, folder in sorted(load_categories(True, False).items()):
+        for f in sorted(folder.glob("*.py")):
+            if f.name == "__init__.py":
+                continue
+            try:
+                spec = importlib.util.spec_from_file_location(f"user_scanner_email_{cat}_{f.stem}", str(f))
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+            except Exception:
+                continue
+            mod.__name__ = f.stem                              # get_site_name reads the file name
+            func = get_scan_func(mod)
+            site = get_site_name(mod)
+            if func and not is_loud(site, is_email=True):
+                _USCAN_MODS.append((site, cat, func))
+    return _USCAN_MODS
+
+
+def userscanner_count() -> int:
+    try:
+        return len(_uscan_modules())
+    except Exception:
+        return 0
+
+
+def _uscan_status(res) -> str:
+    """registered / free, or why the site could not say (same words as Holehe)."""
+    from user_scanner.core.result import Status
+    if res.status == Status.TAKEN:
+        return "registered"
+    if res.status == Status.AVAILABLE:
+        return "free"
+    if res.status == Status.SKIPPED:
+        return "skipped"
+    why = res.get_reason().lower()
+    if re.search(r"429|rate.?limit|too many|slow down|try again later", why):
+        return "limited"
+    if re.search(r"403|captcha|cloudflare|blocked|flagged|forbidden|bot", why):
+        return "blocked"
+    if re.search(r"timed? ?out|timeout|connect|resolve|dns|network|unreachable|ssl|tls|closed", why):
+        return "unreachable"
+    return "broken"
+
+
+def user_scanner(job: Job, email: str, already: set = frozenset()) -> None:
+    try:
+        mods = _uscan_modules()
+        from user_scanner.core.result import Result
+    except ImportError:
+        job.log("[!] user-scanner is not installed:  pip install user-scanner", "err")
+        return
+    total = len(mods)
+    if not total:
+        job.log("[!] user-scanner: no module could be loaded", "err")
+        return
+    job.log(f"[*] user-scanner  ::  sign-up / login checks on {total} websites, {USCAN_AT_ONCE} at a time "
+            "(modules that would email the target are left out)", "head")
+    job.progress(0, total, "websites")
+    final: dict = {}                                    # site -> (status, category, Result)
+    state = {"n": 0}
+
+    async def one(site, cat, func, sem, count) -> None:
+        async with sem:
+            if job.cancel.is_set():
+                return
+            try:
+                kw = {"allow_loud": False} if "allow_loud" in inspect.signature(func).parameters else {}
+                if inspect.iscoroutinefunction(func):
+                    res = await asyncio.wait_for(func(email, **kw), USCAN_TIMEOUT)
+                else:
+                    res = await asyncio.wait_for(asyncio.to_thread(func, email, **kw), USCAN_TIMEOUT)
+                if not isinstance(res, Result):
+                    res = Result.error("the module returned nothing usable")
+            except asyncio.TimeoutError:
+                res = Result.error(f"timed out after {USCAN_TIMEOUT} s")
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:                      # the site changed, refused, or the network failed
+                res = Result.error(e)
+        final[site] = (_uscan_status(res), cat, res)
+        if count:
+            state["n"] += 1
+            job.progress(state["n"], total, "websites")
+
+    async def run_all(todo, at_once, count=True) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=at_once))
+        sem = asyncio.Semaphore(at_once)
+        tasks = [asyncio.create_task(one(s, c, f, sem, count)) for s, c, f in todo]
+        pending = set(tasks)
+        while pending:
+            if job.cancel.is_set():
+                for t in pending:
+                    t.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+                return
+            _, pending = await asyncio.wait(pending, timeout=0.2)
+
+    asyncio.run(run_all(mods, USCAN_AT_ONCE))
+    if job.cancel.is_set():
+        raise Cancelled()
+
+    limited = [m for m in mods if final.get(m[0], ("",))[0] == "limited"]
+    if limited:
+        job.log(f"[~] {len(limited)} site(s) answered 'too many requests': second pass in {HOLEHE_RETRY_PAUSE} s, "
+                "two at a time", "warn")
+        deadline = time.monotonic() + HOLEHE_RETRY_PAUSE
+        while time.monotonic() < deadline:
+            job.check()
+            time.sleep(0.5)
+        asyncio.run(run_all(limited, 2, False))
+        if job.cancel.is_set():
+            raise Cancelled()
+
+    groups: dict = {k: [] for k in ("registered", "free", "limited", "blocked", "unreachable", "broken", "skipped")}
+    both = []
+    for site in sorted(final):
+        status, cat, res = final[site]
+        groups[status].append(site)
+        if status != "registered":
+            continue
+        if site_key(site) in already:
+            both.append(site)
+            job.log(f"[+] {site:<26} REGISTERED  (Holehe said so too)", "ok")
+            continue
+        url = res.url or ""
+        extra = {k: v for k, v in res.extra.items() if v not in ("", None)}
+        shown = "  ".join(f"{k}: {v}" for k, v in list(extra.items())[:4])
+        job.log(f"[+] {site:<26} REGISTERED{'  ' + shown if shown else ''}", "ok")
+        job.hit("account", site, url or site, url=url,
+                meta={"host": re.sub(r"^https?://(www\.)?", "", url).split("/")[0] or site, "email": email,
+                      "category": cat, "via": "user-scanner", **{str(k): str(v) for k, v in extra.items()},
+                      **({"avatar": res.media.get("avatar")} if res.media.get("avatar") else {})})
+    for site in groups["free"]:
+        job.log(f"[-] {site:<26} not registered", "dim")
+    for label, key, level in (("still refused after the second pass", "limited", "warn"),
+                              ("anti-bot wall or flagged IP", "blocked", "warn"),
+                              ("no answer", "unreachable", "dim"),
+                              ("module out of date or unexpected answer", "broken", "dim")):
+        if groups[key]:
+            job.log(f"[~] {label} ({len(groups[key])}): {', '.join(groups[key])}", level)
+    job.table("user-scanner", [["Registered", len(groups["registered"])],
+                               ["Also found by Holehe", len(both) or None],
+                               ["Not registered", len(groups["free"])],
+                               ["Too many requests (unknown)", len(groups["limited"]) or None],
+                               ["Anti-bot wall (unknown)", len(groups["blocked"]) or None],
+                               ["No answer (unknown)", len(groups["unreachable"]) or None],
+                               ["Module out of date (unknown)", len(groups["broken"]) or None]])
+    checked = len(groups["registered"]) + len(groups["free"])
+    job.log(f"[=] user-scanner: registered on {len(groups['registered'])} of {checked} websites that answered"
             f" ({total - checked} could not be checked)", "head")

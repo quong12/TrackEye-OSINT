@@ -237,3 +237,71 @@ class WhatsMyName(unittest.TestCase):
             fh.write('{"sites": []}')
         self.assertIsNone(wmn.load(path, fetch=False))
         wmn._data = None
+
+
+class UserScanner(unittest.TestCase):
+    """user-scanner runs next to Holehe: fake modules, no network."""
+
+    def run_with(self, mods, already=frozenset()):
+        import threading
+        from osint_app.scans import email
+        from user_scanner.core.result import Result  # noqa: F401
+        saved = list(email._USCAN_MODS)
+        email._USCAN_MODS[:] = mods
+        hits, logs = [], []
+        job = type("J", (), {})()
+        job.cancel = threading.Event()
+        job.log = lambda t, lvl="info": logs.append(t)
+        job.progress = lambda *a, **k: None
+        job.hit = lambda kind, label, value="", url="", meta=None, **k: hits.append((kind, label, meta or {}))
+        job.table = lambda *a, **k: None
+        job.check = lambda: None
+        try:
+            email.user_scanner(job, "a@b.example", already)
+        finally:
+            email._USCAN_MODS[:] = saved
+        return hits, logs
+
+    def test_registered_becomes_a_hit_and_errors_are_not_absence(self):
+        from user_scanner.core.result import Result
+
+        async def taken(e):
+            return Result.taken(url="https://ex.example", extra={"Name": "Jo"})
+
+        async def free(e):
+            return Result.available()
+
+        def broken(e):
+            raise ValueError("boom")
+
+        hits, logs = self.run_with([("Ex", "social", taken), ("Fr", "social", free), ("Br", "dev", broken)])
+        self.assertEqual([(h[0], h[1]) for h in hits], [("account", "Ex")])
+        self.assertEqual(hits[0][2]["via"], "user-scanner")
+        self.assertEqual(hits[0][2]["name"], "Jo")
+        self.assertTrue(any("1 of 2 websites that answered" in t for t in logs))
+
+    def test_site_already_found_by_holehe_is_not_counted_twice(self):
+        from osint_app.scans.email import site_key
+        from user_scanner.core.result import Result
+
+        async def taken(e):
+            return Result.taken(url="https://instagram.com")
+
+        hits, logs = self.run_with([("Instagram", "social", taken)], {site_key("instagram.com")})
+        self.assertEqual(hits, [])
+        self.assertTrue(any("Holehe said so too" in t for t in logs))
+
+    def test_reasons_are_sorted_like_holehe(self):
+        from osint_app.scans.email import _uscan_status
+        from user_scanner.core.result import Result
+        self.assertEqual(_uscan_status(Result.error("HTTP 429")), "limited")
+        self.assertEqual(_uscan_status(Result.error("CSRF token not found (IP may be flagged)")), "blocked")
+        self.assertEqual(_uscan_status(Result.error("timed out after 25 s")), "unreachable")
+        self.assertEqual(_uscan_status(Result.error("Unexpected 200 response body")), "broken")
+
+    def test_loud_modules_are_never_loaded(self):
+        from osint_app.scans import email
+        from user_scanner.core.helpers import is_loud
+        mods = email._uscan_modules()
+        self.assertGreater(len(mods), 50)
+        self.assertFalse(any(is_loud(s, is_email=True) for s, _, _ in mods))
