@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import time
 from types import SimpleNamespace
 
 from .. import net
@@ -168,59 +169,129 @@ def run(job: Job, email: str, opts: dict) -> None:
     ])
 
 
+HOLEHE_AT_ONCE = 8            # probes in flight: 117 at once is what makes sites answer 429
+HOLEHE_RETRY_PAUSE = 25      # seconds before the second, slower pass on the sites that refused
+
+
+def _probe_status(results: list, http_codes: list, error: str) -> str:
+    """Holehe calls every failure 'rateLimit'. What it really was:
+      registered / free   the site answered the question
+      limited             too many requests (429, 503): worth a slower second try
+      blocked             anti-bot wall (403): refuses any script, whatever the pace
+      unreachable         no answer at all (site down, DNS, TLS)
+      broken              the site answered but the probe no longer understands it (site changed)"""
+    r = results[0] if results else {}
+    if not error and not r.get("rateLimit") and results:
+        return "registered" if r.get("exists") else "free"
+    if any(c in (429, 503) for c in http_codes):
+        return "limited"
+    if 403 in http_codes:
+        return "blocked"
+    if not http_codes:
+        return "unreachable"
+    return "broken"
+
+
 def holehe(job: Job, email: str) -> None:
     try:
         import httpx
         import trio
-        from holehe.core import get_functions, import_submodules, launch_module
+        from holehe.core import get_functions, import_submodules
     except ImportError:
         job.log("[!] Holehe is not installed:  pip install holehe", "err")
         return
     websites = [w for w in get_functions(import_submodules("holehe.modules"), SimpleNamespace(nopasswordrecovery=True))
                 if not any(n in str(w) for n in NOISY)]
     total = len(websites)
-    job.log(f"[*] Holehe  ::  'forgot password' probes on {total} websites (no email is sent)", "head")
+    job.log(f"[*] Holehe  ::  'forgot password' probes on {total} websites, {HOLEHE_AT_ONCE} at a time "
+            "(no email is sent)", "head")
     job.progress(0, total, "websites")
-    state = {"n": 0, "used": 0}
+    state = {"n": 0}
+    final: dict = {}                                  # module name -> (status, site, result)
 
-    async def one(module, client) -> None:
+    async def one(module, limiter, count=True) -> None:
+        name = getattr(module, "__name__", str(module))
         out: list = []
-        if not job.cancel.is_set():
-            await launch_module(module, email, client, out)
-        state["n"] += 1
-        job.progress(state["n"], total, "websites")
-        for r in out:
-            name, site = r.get("name", "?"), r.get("domain", "")
-            if r.get("rateLimit"):
-                job.log(f"[~] {site:<26} rate limited", "warn")
-            elif r.get("exists"):
-                state["used"] += 1
-                extra = [x for x in (r.get("emailrecovery"), r.get("phoneNumber")) if x]
-                job.log(f"[+] {site:<26} REGISTERED{'  ' + ' '.join(extra) if extra else ''}", "ok")
-                job.hit("account", site, f"https://{site}", url=f"https://{site}",
-                        meta={"host": site, "email": email, "recovery": r.get("emailrecovery"),
-                              "phone": r.get("phoneNumber"), "via": "holehe"})
-                if r.get("emailrecovery"):
-                    job.hit("email", r["emailrecovery"], meta={"partial": True, "from": site})
-                if r.get("phoneNumber"):
-                    job.hit("phone", r["phoneNumber"], meta={"partial": True, "from": site})
-            else:
-                job.log(f"[-] {site:<26} not registered", "dim")
+        codes: list = []
+        error = ""
+        async with limiter:
+            if job.cancel.is_set():
+                return
+            async def hook(resp):
+                codes.append(resp.status_code)
+            try:
+                async with httpx.AsyncClient(timeout=12, event_hooks={"response": [hook]}) as client:
+                    await module(email, client, out)
+            except Exception as e:                    # the site changed, or refused, or the network failed
+                error = type(e).__name__
+        site = (out[0].get("domain") if out else "") or name
+        final[name] = (_probe_status(out, codes, error), site, out[0] if out else {})
+        if count:
+            state["n"] += 1
+            job.progress(state["n"], total, "websites")
 
-    async def main() -> None:
-        async with httpx.AsyncClient(timeout=12) as client:
-            async with trio.open_nursery() as nursery:
-                async def watch() -> None:
-                    while state["n"] < total:
-                        if job.cancel.is_set():
-                            nursery.cancel_scope.cancel()
-                            return
-                        await trio.sleep(0.2)
-                nursery.start_soon(watch)
-                for w in websites:
-                    nursery.start_soon(one, w, client)
+    async def run_all(mods, at_once, count=True) -> None:
+        limiter = trio.CapacityLimiter(at_once)
+        async with trio.open_nursery() as nursery:
+            async def watch() -> None:
+                while True:
+                    if job.cancel.is_set():
+                        nursery.cancel_scope.cancel()
+                        return
+                    await trio.sleep(0.2)
+            nursery.start_soon(watch)
+            async with trio.open_nursery() as inner:
+                for w in mods:
+                    inner.start_soon(one, w, limiter, count)
+            nursery.cancel_scope.cancel()
 
-    trio.run(main)
+    trio.run(run_all, websites, HOLEHE_AT_ONCE)
     if job.cancel.is_set():
         raise Cancelled()
-    job.log(f"[=] email registered on {state['used']} of {total} websites", "head")
+
+    limited = [w for w in websites if final.get(getattr(w, "__name__", str(w)), ("",))[0] == "limited"]
+    if limited:
+        job.log(f"[~] {len(limited)} site(s) answered 'too many requests': second pass in {HOLEHE_RETRY_PAUSE} s, "
+                "two at a time", "warn")
+        deadline = time.monotonic() + HOLEHE_RETRY_PAUSE
+        while time.monotonic() < deadline:
+            job.check()
+            time.sleep(0.5)
+        trio.run(run_all, limited, 2, False)
+        if job.cancel.is_set():
+            raise Cancelled()
+
+    groups: dict = {"registered": [], "free": [], "limited": [], "blocked": [], "unreachable": [], "broken": []}
+    for status, site, r in sorted(final.values(), key=lambda v: v[1]):
+        groups[status].append(site)
+        if status == "registered":
+            extra = [x for x in (r.get("emailrecovery"), r.get("phoneNumber")) if x]
+            job.log(f"[+] {site:<26} REGISTERED{'  ' + ' '.join(extra) if extra else ''}", "ok")
+            job.hit("account", site, f"https://{site}", url=f"https://{site}",
+                    meta={"host": site, "email": email, "recovery": r.get("emailrecovery"),
+                          "phone": r.get("phoneNumber"), "via": "holehe"})
+            if r.get("emailrecovery"):
+                job.hit("email", r["emailrecovery"], meta={"partial": True, "from": site})
+            if r.get("phoneNumber"):
+                job.hit("phone", r["phoneNumber"], meta={"partial": True, "from": site})
+    for site in groups["free"]:
+        job.log(f"[-] {site:<26} not registered", "dim")
+    if groups["limited"]:
+        job.log(f"[~] still refused after the second pass ({len(groups['limited'])}): {', '.join(groups['limited'])}"
+                "  -> retry in a while, or check them by hand", "warn")
+    if groups["blocked"]:
+        job.log(f"[~] anti-bot wall, refuses any automated check ({len(groups['blocked'])}): "
+                f"{', '.join(groups['blocked'])}  -> check them by hand in your browser", "warn")
+    if groups["unreachable"]:
+        job.log(f"[i] no answer ({len(groups['unreachable'])}): {', '.join(groups['unreachable'])}", "dim")
+    if groups["broken"]:
+        job.log(f"[i] {len(groups['broken'])} probe(s) no longer work (the site changed since Holehe 1.61, "
+                f"not a block): {', '.join(groups['broken'])}", "dim")
+    job.table("Holehe", [["Registered", len(groups["registered"])], ["Not registered", len(groups["free"])],
+                         ["Too many requests (unknown)", len(groups["limited"]) or None],
+                         ["Anti-bot wall (unknown)", len(groups["blocked"]) or None],
+                         ["No answer (unknown)", len(groups["unreachable"]) or None],
+                         ["Probe out of date (unknown)", len(groups["broken"]) or None]])
+    checked = len(groups["registered"]) + len(groups["free"])
+    job.log(f"[=] email registered on {len(groups['registered'])} of {checked} websites that answered"
+            f" ({total - checked} could not be checked)", "head")

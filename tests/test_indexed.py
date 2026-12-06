@@ -183,3 +183,16 @@ class Engines(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HoleheStatus(unittest.TestCase):
+    def test_holehe_rate_limit_flag_is_split_into_refused_and_out_of_date(self):
+        from osint_app.scans.email import _probe_status
+        self.assertEqual(_probe_status([{"exists": True}], [200], ""), "registered")
+        self.assertEqual(_probe_status([{"exists": False}], [200], ""), "free")
+        self.assertEqual(_probe_status([{"rateLimit": True}], [429], ""), "limited")
+        self.assertEqual(_probe_status([{"rateLimit": True}], [200], ""), "broken")      # parsing failed on a 200
+        self.assertEqual(_probe_status([], [200], "IndexError"), "broken")
+        self.assertEqual(_probe_status([{"rateLimit": True}], [403], ""), "blocked")
+        self.assertEqual(_probe_status([], [403], "KeyError"), "blocked")
+        self.assertEqual(_probe_status([{"rateLimit": True}], [], ""), "unreachable")
