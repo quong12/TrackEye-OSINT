@@ -305,3 +305,51 @@ class UserScanner(unittest.TestCase):
         mods = email._uscan_modules()
         self.assertGreater(len(mods), 50)
         self.assertFalse(any(is_loud(s, is_email=True) for s, _, _ in mods))
+
+
+class UserScannerSpeed(unittest.TestCase):
+    def test_sites_load_once_even_when_asked_at_the_same_time(self):
+        import threading
+        from osint_app.scans import email
+        saved = list(email._USCAN_MODS)
+        email._USCAN_MODS.clear()
+        try:
+            ts = [threading.Thread(target=email.userscanner_count) for _ in range(4)]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+            names = [s for s, _, _ in email._USCAN_MODS]
+            self.assertEqual(len(names), len(set(names)))     # 338 = every site twice: the old bug
+        finally:
+            email._USCAN_MODS[:] = saved
+
+    def test_both_tools_run_side_by_side_and_share_one_bar(self):
+        import threading
+        import time as t
+        from osint_app.scans import email
+        from user_scanner.core.result import Result
+
+        async def taken(e):
+            return Result.taken(url="https://site.example")
+
+        def fake_holehe(job, addr, bar):
+            bar.grow(3)
+            t.sleep(0.3)                                   # user-scanner works meanwhile
+            [bar.tick() for _ in range(3)]
+            return {email.site_key("insta.com")}
+
+        saved_mods, saved_h = list(email._USCAN_MODS), email.holehe
+        email._USCAN_MODS[:] = [("Insta", "social", taken), ("Other", "social", taken)]
+        email.holehe = fake_holehe
+        bars, hits = [], []
+        job = type("J", (), {})()
+        job.cancel = threading.Event()
+        job.log = lambda *a, **k: None
+        job.progress = lambda n, total, label="": bars.append((n, total))
+        job.hit = lambda kind, label, *a, **k: hits.append(label)
+        job.table = job.check = lambda *a, **k: None
+        try:
+            email.both_at_once(job, "a@b.example")
+        finally:
+            email._USCAN_MODS[:], email.holehe = saved_mods, saved_h
+        self.assertEqual(hits, ["Other"])                  # Insta was Holehe's already
+        self.assertEqual(bars[-1], (5, 5))                 # 3 Holehe + 2 user-scanner on one bar

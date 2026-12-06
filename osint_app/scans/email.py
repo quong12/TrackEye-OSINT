@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import inspect
 import re
+import threading
 import time
 from types import SimpleNamespace
 
@@ -162,10 +163,10 @@ def run(job: Job, email: str, opts: dict) -> None:
 
     # -- Holehe ------------------------------------------------------------------------------
     use_holehe, use_uscan = bool(opts.get("holehe", True)), bool(opts.get("userscanner", True))
-    if sensitive and (use_holehe or use_uscan):
-        seen = holehe(job, email) if use_holehe else set()
-        if use_uscan:
-            user_scanner(job, email, seen)
+    if sensitive and use_holehe and use_uscan:
+        both_at_once(job, email)
+    elif sensitive and (use_holehe or use_uscan):
+        holehe(job, email) if use_holehe else user_scanner(job, email)
     elif sensitive:
         job.log("[i] Holehe and user-scanner unticked: no site was asked about the address", "dim")
     job.links("Go further", [
@@ -200,7 +201,7 @@ def _probe_status(results: list, http_codes: list, error: str) -> str:
     return "broken"
 
 
-def holehe(job: Job, email: str) -> set:
+def holehe(job: Job, email: str, bar: "_Bar | None" = None) -> set:
     """Returns the sites it found the address on (as site_key), so user-scanner does not report them twice."""
     try:
         import httpx
@@ -214,8 +215,8 @@ def holehe(job: Job, email: str) -> set:
     total = len(websites)
     job.log(f"[*] Holehe  ::  'forgot password' probes on {total} websites, {HOLEHE_AT_ONCE} at a time "
             "(no email is sent)", "head")
-    job.progress(0, total, "websites")
-    state = {"n": 0}
+    bar = bar or _Bar(job)
+    bar.grow(total)
     final: dict = {}                                  # module name -> (status, site, result)
 
     async def one(module, limiter, count=True) -> None:
@@ -236,8 +237,7 @@ def holehe(job: Job, email: str) -> set:
         site = (out[0].get("domain") if out else "") or name
         final[name] = (_probe_status(out, codes, error), site, out[0] if out else {})
         if count:
-            state["n"] += 1
-            job.progress(state["n"], total, "websites")
+            bar.tick()
 
     async def run_all(mods, at_once, count=True) -> None:
         limiter = trio.CapacityLimiter(at_once)
@@ -316,9 +316,46 @@ def holehe(job: Job, email: str) -> set:
 # user-scanner (kaifcodec) is maintained and covers 200+ other sites, by category. Its "loud" modules,
 # the ones that make the site send the target an email, are never run.
 
-USCAN_AT_ONCE = 10
-USCAN_TIMEOUT = 25            # seconds for one site, all requests included
+USCAN_AT_ONCE = 25            # each module asks a different site: more at once does not mean more 429s
+USCAN_TIMEOUT = 15            # seconds for one site, all requests included: a slow site does not hold a slot
 _USCAN_MODS: list = []
+_USCAN_LOCK = threading.Lock()
+
+
+class _Bar:
+    """One progress bar for Holehe and user-scanner running side by side."""
+    def __init__(self, job: Job) -> None:
+        self.job, self.n, self.total, self.lock = job, 0, 0, threading.Lock()
+
+    def grow(self, k: int) -> None:
+        with self.lock:
+            self.total += k
+            self.job.progress(self.n, self.total, "websites")
+
+    def tick(self) -> None:
+        with self.lock:
+            self.n += 1
+            self.job.progress(self.n, self.total, "websites")
+
+
+def both_at_once(job: Job, email: str) -> None:
+    """Holehe and user-scanner probe at the same time (the scan takes as long as the slower one,
+    not the sum); user-scanner's report waits for Holehe's, so a site both found is reported once."""
+    bar, box = _Bar(job), {}
+
+    def side() -> None:
+        try:
+            box["r"] = _uscan_probe(job, email, bar)
+        except BaseException as e:                   # Cancelled included: re-raised below
+            box["e"] = e
+    t = threading.Thread(target=side, daemon=True, name="user-scanner")
+    t.start()
+    seen = holehe(job, email, bar)          # on stop, Cancelled leaves here; the side thread sees the same flag
+    t.join()
+    if "e" in box:
+        raise box["e"]
+    if box.get("r"):
+        _uscan_report(job, email, *box["r"], seen)
 
 
 def site_key(name: str) -> str:
@@ -334,9 +371,15 @@ def site_key(name: str) -> str:
 def _uscan_modules() -> list:
     """(site, category, validate function) for every email module that does not alert the target.
     Loaded one file at a time: a module that fails to import is left out, it does not stop the others."""
-    if _USCAN_MODS:
+    with _USCAN_LOCK:                                  # the status page and a scan can ask at the same moment
+        if not _USCAN_MODS:
+            _USCAN_MODS.extend(_uscan_load())
         return _USCAN_MODS
+
+
+def _uscan_load() -> list:
     from user_scanner.core.helpers import get_scan_func, get_site_name, is_loud, load_categories
+    out: list = []
     for cat, folder in sorted(load_categories(True, False).items()):
         for f in sorted(folder.glob("*.py")):
             if f.name == "__init__.py":
@@ -351,8 +394,8 @@ def _uscan_modules() -> list:
             func = get_scan_func(mod)
             site = get_site_name(mod)
             if func and not is_loud(site, is_email=True):
-                _USCAN_MODS.append((site, cat, func))
-    return _USCAN_MODS
+                out.append((site, cat, func))
+    return out
 
 
 def userscanner_count() -> int:
@@ -382,21 +425,27 @@ def _uscan_status(res) -> str:
 
 
 def user_scanner(job: Job, email: str, already: set = frozenset()) -> None:
+    r = _uscan_probe(job, email, _Bar(job))
+    if r:
+        _uscan_report(job, email, *r, already)
+
+
+def _uscan_probe(job: Job, email: str, bar: _Bar):
+    """Asks every site; returns (modules, results) for _uscan_report, or None if user-scanner is missing."""
     try:
         mods = _uscan_modules()
         from user_scanner.core.result import Result
     except ImportError:
         job.log("[!] user-scanner is not installed:  pip install user-scanner", "err")
-        return
+        return None
     total = len(mods)
     if not total:
         job.log("[!] user-scanner: no module could be loaded", "err")
-        return
+        return None
     job.log(f"[*] user-scanner  ::  sign-up / login checks on {total} websites, {USCAN_AT_ONCE} at a time "
             "(modules that would email the target are left out)", "head")
-    job.progress(0, total, "websites")
+    bar.grow(total)
     final: dict = {}                                    # site -> (status, category, Result)
-    state = {"n": 0}
 
     async def one(site, cat, func, sem, count) -> None:
         async with sem:
@@ -418,8 +467,7 @@ def user_scanner(job: Job, email: str, already: set = frozenset()) -> None:
                 res = Result.error(e)
         final[site] = (_uscan_status(res), cat, res)
         if count:
-            state["n"] += 1
-            job.progress(state["n"], total, "websites")
+            bar.tick()
 
     async def run_all(todo, at_once, count=True) -> None:
         from concurrent.futures import ThreadPoolExecutor
@@ -450,7 +498,11 @@ def user_scanner(job: Job, email: str, already: set = frozenset()) -> None:
         asyncio.run(run_all(limited, 2, False))
         if job.cancel.is_set():
             raise Cancelled()
+    return mods, final
 
+
+def _uscan_report(job: Job, email: str, mods: list, final: dict, already: set = frozenset()) -> None:
+    total = len(mods)
     groups: dict = {k: [] for k in ("registered", "free", "limited", "blocked", "unreachable", "broken", "skipped")}
     both = []
     for site in sorted(final):
