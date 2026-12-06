@@ -53,12 +53,32 @@ def check_requirements() -> bool:
     return "requests" not in missing and "pillow" not in missing
 
 
-def already_running(url: str) -> bool:
+def running_build(url: str):
+    """The build of the TrackEye server answering at url, "" if it is too old to say, None if none runs."""
     try:
         with urllib.request.urlopen(url + "api/health", timeout=1.5) as r:
-            return json.load(r).get("app") == "TrackEye OSINT"
+            d = json.load(r)
+            return d.get("build", "") if d.get("app") == "TrackEye OSINT" else None
+    except Exception:
+        return None
+
+
+def stop_outdated(url: str) -> bool:
+    """Asks the server started before an update to quit (token from ~/.trackeye-osint/server.json)."""
+    import time
+    try:
+        with open(os.path.join(os.path.expanduser("~"), ".trackeye-osint", "server.json"), encoding="utf-8") as fh:
+            token = json.load(fh).get("token", "")
+        req = urllib.request.Request(url + "api/shutdown", data=b"", method="POST",
+                                     headers={"X-Shutdown-Token": token})
+        urllib.request.urlopen(req, timeout=3).close()
     except Exception:
         return False
+    for _ in range(30):
+        time.sleep(0.2)
+        if running_build(url) is None:
+            return True
+    return False
 
 
 from osint_app.browser import find_browser            # noqa: E402  (shared with evidence captures)
@@ -104,10 +124,16 @@ def main() -> None:
     from osint_app import server
 
     url = f"http://127.0.0.1:{args.port}/"
-    if already_running(url):
+    from osint_app import build_id
+    running = running_build(url)
+    if running is not None and running == build_id():
         say("SERVER", "already running, opening a new window")
         open_window(url, args.fullscreen, args.browser)
         return
+    if running is not None:
+        say("SERVER", "an older TrackEye (from before an update) is still running: replacing it")
+        if not stop_outdated(url):
+            say("SERVER", "could not stop it: close its window (or its terminal). Starting on another port.", RED)
     try:
         httpd = server.serve(args.port, with_eye=not args.no_eye)
     except OSError:

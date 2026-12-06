@@ -26,13 +26,16 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import APP_NAME, __version__, jobs, report, store
+from . import APP_NAME, __version__, build_id, jobs, report, store
 from .eye import EyeStream
 
 WEB = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "web"))
 REPORTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "reports")
 COOKIE = "te_session"
 SESSION = secrets.token_urlsafe(32)                     # new for every launch
+BUILD = build_id()                                      # the code this process runs
+SHUTDOWN_TOKEN = secrets.token_urlsafe(32)              # only the launcher can read it (file in the user's folder)
+RUNFILE = os.path.join(os.path.expanduser("~"), ".trackeye-osint", "server.json")
 LIMITS = {"/api/photo": 40 * 1024 * 1024, "/api/report": 16 * 1024 * 1024}
 DEFAULT_LIMIT = 64 * 1024
 STATIC_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -179,7 +182,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self._host_ok():
                 raise HttpError(403, "forbidden")
             if path == "/api/health":                        # for the launcher: no case data
-                return self._json({"app": APP_NAME})
+                return self._json({"app": APP_NAME, "build": BUILD})
             if path.startswith("/api/") or path == "/eye.mjpg" or path.startswith("/media/"):
                 if not self._session_ok():
                     raise HttpError(403, "no session: reload the page")
@@ -228,6 +231,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         path = urlparse(self.path).path
         try:
+            if path == "/api/shutdown":                       # the launcher replacing an outdated server
+                if not self._host_ok() or not secrets.compare_digest(self.headers.get("X-Shutdown-Token", ""),
+                                                                     SHUTDOWN_TOKEN):
+                    raise HttpError(403, "forbidden")
+                self._send(204, b"", "text/plain")
+                threading.Thread(target=_stop, args=(self.server,), daemon=True).start()
+                return
             if not self._host_ok() or not self._same_origin():
                 raise HttpError(403, "forbidden")
             if not self._session_ok():
@@ -496,10 +506,31 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address = False
 
 
+def _stop(httpd) -> None:
+    time.sleep(0.3)
+    httpd.shutdown()
+    httpd.server_close()
+    os._exit(0)                                          # the window loop of the old launcher ends with it
+
+
+def _write_runfile() -> None:
+    try:
+        os.makedirs(os.path.dirname(RUNFILE), exist_ok=True)
+        tmp = RUNFILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"port": PORT, "build": BUILD, "token": SHUTDOWN_TOKEN, "pid": os.getpid()}, fh)
+        if os.name != "nt":
+            os.chmod(tmp, 0o600)
+        os.replace(tmp, RUNFILE)
+    except OSError:
+        pass
+
+
 def serve(port: int, with_eye: bool = True) -> Server:
     global EYE, PORT
     httpd = Server(("127.0.0.1", port), Handler)
     PORT = httpd.server_address[1]
+    _write_runfile()
     if with_eye:
         EYE = EyeStream()
     threading.Thread(target=httpd.serve_forever, name="http", daemon=True).start()
