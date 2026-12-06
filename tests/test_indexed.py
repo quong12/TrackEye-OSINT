@@ -353,3 +353,44 @@ class UserScannerSpeed(unittest.TestCase):
             email._USCAN_MODS[:], email.holehe = saved_mods, saved_h
         self.assertEqual(hits, ["Other"])                  # Insta was Holehe's already
         self.assertEqual(bars[-1], (5, 5))                 # 3 Holehe + 2 user-scanner on one bar
+
+
+class UserScannerIsolation(unittest.TestCase):
+    def test_a_module_that_blocks_its_loop_does_not_time_out_the_others(self):
+        import asyncio
+        import threading
+        import time as t
+        from osint_app.scans import email
+        from user_scanner.core.result import Result
+
+        async def blocker(e):
+            t.sleep(1.5)                                   # blocking call inside async code, as some modules do
+            return Result.available()
+
+        async def fast(e):
+            await asyncio.sleep(0.1)
+            return Result.available()
+
+        saved, saved_to = list(email._USCAN_MODS), email.USCAN_TIMEOUT
+        email._USCAN_MODS[:] = [("Block", "x", blocker)] + [(f"Fast{i}", "x", fast) for i in range(6)]
+        email.USCAN_TIMEOUT = 1
+        logs = []
+        job = type("J", (), {})()
+        job.cancel = threading.Event()
+        job.log = lambda text, lvl="info": logs.append(text)
+        job.progress = job.hit = job.table = job.check = lambda *a, **k: None
+        try:
+            r = email._uscan_probe(job, "a@b.example", email._Bar(job))
+        finally:
+            email._USCAN_MODS[:], email.USCAN_TIMEOUT = saved, saved_to
+        _, final = r
+        for i in range(6):                                 # none of them waited on the blocked loop
+            self.assertEqual(final[f"Fast{i}"][0], "free")
+
+    def test_reasons_are_grouped(self):
+        from osint_app.scans.email import _by_reason
+        from user_scanner.core.result import Result
+        final = {s: ("unreachable", "x", Result.error("timed out after 20 s")) for s in ("A", "B")}
+        final["C"] = ("unreachable", "x", Result.error("ConnectError: https://c.example/x refused"))
+        self.assertEqual(_by_reason(final, ["A", "B", "C"])[0], ("timed out after 20 s", ["A", "B"]))
+        self.assertNotIn("https", _by_reason(final, ["C"])[0][0])

@@ -317,7 +317,7 @@ def holehe(job: Job, email: str, bar: "_Bar | None" = None) -> set:
 # the ones that make the site send the target an email, are never run.
 
 USCAN_AT_ONCE = 25            # each module asks a different site: more at once does not mean more 429s
-USCAN_TIMEOUT = 15            # seconds for one site, all requests included: a slow site does not hold a slot
+USCAN_TIMEOUT = 20            # seconds for one site, all its requests included
 _USCAN_MODS: list = []
 _USCAN_LOCK = threading.Lock()
 
@@ -424,6 +424,18 @@ def _uscan_status(res) -> str:
     return "broken"
 
 
+def _by_reason(final: dict, sites: list) -> list:
+    """[(short reason, [sites])], biggest group first: shows at a glance whether 100 sites failed
+    for one shared reason (the network, a block on this IP) or each for its own."""
+    out: dict = {}
+    for site in sites:
+        why = final[site][2].get_reason() or "no reason given"
+        why = re.sub(r"https?://\S+", "", why)
+        why = re.sub(r"\s+", " ", why).strip()[:90]
+        out.setdefault(why, []).append(site)
+    return sorted(out.items(), key=lambda kv: -len(kv[1]))
+
+
 def user_scanner(job: Job, email: str, already: set = frozenset()) -> None:
     r = _uscan_probe(job, email, _Bar(job))
     if r:
@@ -447,43 +459,40 @@ def _uscan_probe(job: Job, email: str, bar: _Bar):
     bar.grow(total)
     final: dict = {}                                    # site -> (status, category, Result)
 
-    async def one(site, cat, func, sem, count) -> None:
-        async with sem:
-            if job.cancel.is_set():
-                return
-            try:
-                kw = {"allow_loud": False} if "allow_loud" in inspect.signature(func).parameters else {}
-                if inspect.iscoroutinefunction(func):
-                    res = await asyncio.wait_for(func(email, **kw), USCAN_TIMEOUT)
-                else:
-                    res = await asyncio.wait_for(asyncio.to_thread(func, email, **kw), USCAN_TIMEOUT)
-                if not isinstance(res, Result):
-                    res = Result.error("the module returned nothing usable")
-            except asyncio.TimeoutError:
-                res = Result.error(f"timed out after {USCAN_TIMEOUT} s")
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:                      # the site changed, refused, or the network failed
-                res = Result.error(e)
+    def one(site, cat, func, count) -> None:
+        """One site, in its own thread with its own event loop: a module that blocks or hangs
+        only holds its own slot, it cannot make the 24 others time out."""
+        if job.cancel.is_set():
+            return
+        t0 = time.monotonic()
+        try:
+            kw = {"allow_loud": False} if "allow_loud" in inspect.signature(func).parameters else {}
+            if inspect.iscoroutinefunction(func):
+                res = asyncio.run(asyncio.wait_for(func(email, **kw), USCAN_TIMEOUT))
+            else:
+                res = func(email, **kw)
+            if not isinstance(res, Result):
+                res = Result.error("the module returned nothing usable")
+        except (asyncio.TimeoutError, TimeoutError):
+            res = Result.error(f"timed out after {USCAN_TIMEOUT} s")
+        except Exception as e:                          # the site changed, refused, or the network failed
+            res = Result.error(e)
+        res.seconds = round(time.monotonic() - t0, 1)
         final[site] = (_uscan_status(res), cat, res)
         if count:
             bar.tick()
 
-    async def run_all(todo, at_once, count=True) -> None:
-        from concurrent.futures import ThreadPoolExecutor
-        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=at_once))
-        sem = asyncio.Semaphore(at_once)
-        tasks = [asyncio.create_task(one(s, c, f, sem, count)) for s, c, f in todo]
-        pending = set(tasks)
+    def run_all(todo, at_once, count=True) -> None:
+        from concurrent.futures import ThreadPoolExecutor, wait
+        pool = ThreadPoolExecutor(max_workers=at_once, thread_name_prefix="user-scanner")
+        pending = {pool.submit(one, s, c, f, count) for s, c, f in todo}
         while pending:
             if job.cancel.is_set():
-                for t in pending:
-                    t.cancel()
-                await asyncio.gather(*pending, return_exceptions=True)
-                return
-            _, pending = await asyncio.wait(pending, timeout=0.2)
+                break
+            _, pending = wait(pending, timeout=0.2)
+        pool.shutdown(wait=False, cancel_futures=True)  # a hung module is left behind, not waited for
 
-    asyncio.run(run_all(mods, USCAN_AT_ONCE))
+    run_all(mods, USCAN_AT_ONCE)
     if job.cancel.is_set():
         raise Cancelled()
 
@@ -495,7 +504,7 @@ def _uscan_probe(job: Job, email: str, bar: _Bar):
         while time.monotonic() < deadline:
             job.check()
             time.sleep(0.5)
-        asyncio.run(run_all(limited, 2, False))
+        run_all(limited, 2, False)
         if job.cancel.is_set():
             raise Cancelled()
     return mods, final
@@ -526,10 +535,13 @@ def _uscan_report(job: Job, email: str, mods: list, final: dict, already: set = 
         job.log(f"[-] {site:<26} not registered", "dim")
     for label, key, level in (("still refused after the second pass", "limited", "warn"),
                               ("anti-bot wall or flagged IP", "blocked", "warn"),
-                              ("no answer", "unreachable", "dim"),
+                              ("no answer", "unreachable", "warn"),
                               ("module out of date or unexpected answer", "broken", "dim")):
-        if groups[key]:
-            job.log(f"[~] {label} ({len(groups[key])}): {', '.join(groups[key])}", level)
+        if not groups[key]:
+            continue
+        job.log(f"[~] {label} ({len(groups[key])}):", level)
+        for why, sites in _by_reason(final, groups[key]):
+            job.log(f"      {why}  ->  {', '.join(sites)}", level)
     job.table("user-scanner", [["Registered", len(groups["registered"])],
                                ["Also found by Holehe", len(both) or None],
                                ["Not registered", len(groups["free"])],
