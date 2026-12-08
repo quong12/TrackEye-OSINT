@@ -129,3 +129,7 @@ L'interface est une page web servie en local. Rien n'est accessible depuis un au
 ## Usage
 
 Uniquement des sources publiques, et seulement sur des cibles qu'on a le droit d'étudier (soi-même, un exercice, une cible consentante). Ce que l'outil trouve, ce sont des pistes et pas des preuves : un compte au même pseudo n'appartient pas forcément à la même personne.
+
+## Licence
+
+[MIT](LICENSE).
