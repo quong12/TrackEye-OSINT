@@ -1,8 +1,8 @@
 # TrackEye OSINT
 
-Poste de travail OSINT (renseignement en sources ouvertes) qui tourne en local, en noir et blanc, avec l'œil ASCII de TrackEye qui suit la souris depuis le coin de l'écran.
+An OSINT (open-source intelligence) workstation that runs locally, in black and white, with the TrackEye ASCII eye following the mouse from the corner of the screen.
 
-Fonctionne sous **Windows** et **Linux** (et macOS), avec Python 3.10 ou plus récent.
+Runs on **Windows** and **Linux** (and macOS), with Python 3.10 or newer.
 
 ## Installation
 
@@ -10,126 +10,129 @@ Fonctionne sous **Windows** et **Linux** (et macOS), avec Python 3.10 ou plus r�
 pip install -r requirements.txt
 ```
 
-## Lancement
+## Launch
 
-| Système | Commande |
+| System | Command |
 |---|---|
-| Windows | double-clic sur `start.bat`, ou `python osint.py` |
-| Linux / macOS | `chmod +x start.sh` puis `./start.sh`, ou `python3 osint.py` |
+| Windows | double-click `start.bat`, or `python osint.py` |
+| Linux / macOS | `chmod +x start.sh` then `./start.sh`, or `python3 osint.py` |
 
-L'interface s'ouvre dans une fenêtre sans barre d'adresse (Edge, Chrome, Chromium ou Brave, selon ce qui est installé). Sans navigateur Chromium, elle s'ouvre dans le navigateur par défaut. **F11** passe en plein écran. Fermer la fenêtre arrête l'application.
+The interface opens in a window without an address bar (Edge, Chrome, Chromium or Brave, whichever is installed). Without a Chromium browser, it opens in the default browser. **F11** toggles full screen. Closing the window stops the application.
 
-Options :
+Options:
 
 ```
-python osint.py --fullscreen   ouvre directement en plein écran
-python osint.py --browser      ouvre dans le navigateur habituel
-python osint.py --no-eye       sans l'œil (pygame n'est alors plus nécessaire)
-python osint.py --no-window    serveur seul, l'adresse s'affiche dans le terminal
+python osint.py --fullscreen   open straight in full screen
+python osint.py --browser      open in your usual browser
+python osint.py --no-eye       without the eye (pygame is then no longer needed)
+python osint.py --no-window    server only, the address is printed in the terminal
 ```
 
 ## Modules
 
-| Module | Ce qu'il fait | Sources |
+| Module | What it does | Sources |
 |---|---|---|
-| **Deep Search** | **le point d'entrée** : un pseudo ou un email, et TrackEye mène l'enquête. Scan complet du point de départ, puis **rebonds automatiques** : chaque pseudo et chaque email **lu sur un profil** (jamais une piste devinée) est scanné à son tour, vague après vague (1 à 3 niveaux, budget limité). Ensuite, **corrélation d'identité** : les comptes qui partagent des indices sont regroupés en *identités probables*, chaque indice affiché avec son poids (lien de l'un vers l'autre +5, même photo de profil comparée par empreinte perceptuelle +4, même nom affiché +2, bio quasi identique +2, même lieu +1, même pseudo +1). Les **conflits** (deux noms, deux villes dans un même groupe) sont signalés. **Chronologie des comptes** (dates lues, ou calculées depuis les identifiants Discord, X et TikTok). **Captures de preuve** : capture d'écran des profils principaux par votre navigateur (sans session, profil vide), rangée dans le dossier avec son SHA-256 | tous les modules ci-dessous, votre navigateur en mode headless |
-| **Username** | cherche le pseudo sur des milliers de sites, **lit les profils trouvés** (nom, ville, pays, langue, date de création, bio, avatar, liens, autres pseudos), vérifie les comptes douteux, retrouve **Instagram, Facebook, Threads, LinkedIn et Reddit** par l'index Google puis, s'il ne les connaît pas, en **affichant la page dans votre navigateur** (headless, profil vide) : la page brute est la même qu'un compte existe ou non, la page affichée ne l'est pas, affiche un tableau **Major platforms** (trouvé / absent / impossible à vérifier, jamais « absent » quand la vérification n'a pas pu se faire), cherche dans les archives et les logs d'infostealers, propose les variantes du pseudo. Profondeur réglable : quick (500 sites), deep (1500), full (tous) | **Maigret**, **Sherlock**, **WhatsMyName**, index Google (Serper) ou Brave, 21 extracteurs de profils (GitHub, TikTok, Instagram via Linktree, Telegram, X, YouTube, Snapchat, Twitch, Steam, Roblox, Duolingo…), Wayback Machine, Hudson Rock |
-| **Person** | à partir d'un **prénom et d'un nom**, plus si possible le **pays**, la ville et des **chiffres** (année de naissance, âge, département…), retrouve même les pseudos qui ne ressemblent pas au nom (`jean_jcq22` pour Jean Jacques) : recherche des noms affichés (« Jean Jacques », ou « Jean » + 🇫🇷 / « France » sur TikTok et Instagram), essai des abréviations sur TikTok (`jcq`, `jacq`, `jj`… + chiffres), puis classement de chaque compte trouvé (nom affiché, abréviation dans le pseudo, drapeau, pays du compte TikTok, ville dans la bio). Teste aussi les adresses mail probables, GitHub, et ouvre les annuaires | moteurs de recherche, TikTok, profils, Gravatar, GitHub, annuaires |
-| **Email** | serveurs mail, Gravatar, comptes GitHub liés aux commits, mentions web. Avec les *sources sensibles* activées : fuites de données (noms des fuites seulement), logs d'infostealers et sites où l'adresse est inscrite (sans envoyer d'email) | DNS, Gravatar, GitHub, LeakCheck, Hudson Rock, **Holehe**, **user-scanner** |
-| **Phone** | pays, type de ligne, opérateur, mentions sur le web sous tous les formats, annuaires inversés par pays (Norvège, France, Suède…), signalements d'arnaque | libphonenumber, 1881, Tellows… |
-| **Wallet** | trace un portefeuille crypto : solde, historique, contreparties, et surtout les **exchanges** dans le circuit de l'argent (ce sont eux que la police peut réquisitionner) | Bitcoin, Ethereum, Base, Polygon, Arbitrum, TRON (USDT) |
-| **Photo** | métadonnées EXIF, position GPS sur une carte, analyse ELA des retouches | Pillow, Nominatim |
-| **Domain** | âge du domaine (**alerte si moins d'un an**), propriétaire, certificats, identifiants de tracking partagés avec d'autres sites, portefeuilles et contacts publiés sur la page, historique Wayback, captures urlscan, autres sites sur le même serveur | DNS-over-HTTPS, RDAP, crt.sh, urlscan, HackerTarget |
-| **IP** | géolocalisation, fournisseur, propriétaire du réseau, DNS inverse | ip-api.com, RDAP |
-| **Dorks** | lance toutes les requêtes avancées (profils, signalements d'arnaque, documents, contacts, pastebins) et range les résultats par catégorie | moteur de recherche (voir plus bas) |
-| **Framework** | arbre des outils OSINT, dont une branche **Report a scam** (police norvégienne, Økokrim, Pharos, IC3, Action Fraud, Chainabuse) | — |
-| **Case** | graphe du dossier courant (cliquer sur un nœud montre sa provenance ou relance une recherche), vue **Dossier** en liste, et case **Brain** : le dossier en cerveau 3D (cibles au centre, un lobe par type de trouvaille, on le fait tourner à la souris) | — |
+| **Deep Search** | **the entry point**: give it a username or an email and TrackEye runs the investigation. A full scan of the starting point, then **automatic pivots**: every username and email **read on a profile** (never a guessed lead) is scanned in turn, wave after wave (1 to 3 levels, limited budget). Then **identity correlation**: accounts that share clues are grouped into *probable identities*, each clue shown with its weight (a link from one to the other +5, same profile picture compared by perceptual hash +4, same display name +2, near-identical bio +2, same location +1, same username +1). **Conflicts** (two names, two cities in one group) are flagged. **Account timeline** (dates read from the profiles, or computed from Discord, X and TikTok IDs). **Evidence captures**: screenshots of the main profiles taken by your browser (no session, empty profile), stored in the case with their SHA-256 | all the modules below, your browser in headless mode |
+| **Username** | searches the username on thousands of sites, **reads the profiles it finds** (name, city, country, language, creation date, bio, avatar, links, other usernames), double-checks doubtful accounts, finds **Instagram, Facebook, Threads, LinkedIn and Reddit** through Google's index and, when the index does not know them, by **rendering the page in your browser** (headless, empty profile): the raw page is the same whether the account exists or not, the rendered page is not. Shows a **Major platforms** table (found / absent / could not be checked, never "absent" when the check could not run), searches archives and infostealer logs, suggests variants of the username. Adjustable depth: quick (500 sites), deep (1500), full (all) | **Maigret**, **Sherlock**, **WhatsMyName**, Google index (Serper) or Brave, 21 profile extractors (GitHub, TikTok, Instagram via Linktree, Telegram, X, YouTube, Snapchat, Twitch, Steam, Roblox, Duolingo…), Wayback Machine, Hudson Rock |
+| **Person** | from a **first and last name**, plus if possible the **country**, the city and some **numbers** (birth year, age, area code…), finds even the usernames that do not look like the name (`jean_jcq22` for Jean Jacques): searches display names ("Jean Jacques", or "Jean" + 🇫🇷 / "France" on TikTok and Instagram), tries abbreviations on TikTok (`jcq`, `jacq`, `jj`… + numbers), then ranks every account found (display name, abbreviation in the username, flag, TikTok account country, city in the bio). Also tests likely email addresses and GitHub, and opens the directories | search engines, TikTok, profiles, Gravatar, GitHub, directories |
+| **Email** | mail servers, Gravatar, GitHub accounts linked to commits, web mentions. With *sensitive sources* turned on: data breaches (breach names only), infostealer logs and the sites the address is registered on (without sending any email). **Holehe** and **user-scanner** can each be ticked on or off | DNS, Gravatar, GitHub, LeakCheck, Hudson Rock, **Holehe**, **user-scanner** |
+| **Phone** | country, line type, carrier, web mentions in every format, reverse directories by country (Norway, France, Sweden…), scam reports | libphonenumber, 1881, Tellows… |
+| **Wallet** | traces a crypto wallet: balance, history, counterparties, and above all the **exchanges** along the money trail (they are the ones the police can subpoena) | Bitcoin, Ethereum, Base, Polygon, Arbitrum, TRON (USDT) |
+| **Photo** | EXIF metadata, GPS position on a map, ELA analysis of edits | Pillow, Nominatim |
+| **Domain** | domain age (**warning if under a year old**), owner, certificates, tracking IDs shared with other sites, wallets and contacts published on the page, Wayback history, urlscan captures, other sites on the same server | DNS-over-HTTPS, RDAP, crt.sh, urlscan, HackerTarget |
+| **IP** | geolocation, provider, network owner, reverse DNS | ip-api.com, RDAP |
+| **Dorks** | runs every advanced query (profiles, scam reports, documents, contacts, pastebins) and sorts the results by category | search engine (see below) |
+| **Framework** | a tree of OSINT tools, including a **Report a scam** branch (Norwegian police, Økokrim, Pharos, IC3, Action Fraud, Chainabuse) | — |
+| **Case** | graph of the current case (clicking a node shows where it came from or runs a new search), a **Dossier** list view, and a **Brain** checkbox: the case as a 3D brain (targets in the middle, one lobe per kind of finding, rotate it with the mouse) | — |
+| **Graphs** | charts of the current case from a side menu: countries, sources, kinds of finding, platforms, scans over time, trust, fields, decisions. Several forms: towers, stream, wheel, ribbon, hollow candles | the current case |
 
-La fiche **Identity** en haut des résultats regroupe tout ce qui a été trouvé par champ. Une valeur vue sur plusieurs sites est mise en évidence (×2, ×3…) : c'est la plus fiable.
+The **Identity** card at the top of the results groups everything found, field by field. A value seen on several sites is highlighted (×2, ×3…): it is the most reliable one.
 
-Le champ de la page d'accueil reconnaît tout seul ce qu'on tape (pseudo, prénom + nom, email, téléphone, portefeuille, domaine, IP) et lance le bon module. Un pseudo ou un email lance une **Deep Search**.
+The home page field recognises what you type on its own (username, first + last name, email, phone, wallet, domain, IP) and starts the right module. A username or an email starts a **Deep Search**.
 
-## Dossiers d'enquête
+## Case files
 
-Chaque scan est enregistré au fur et à mesure dans le **dossier courant** (sélecteur dans la vue **Case**, bouton *+ New case* pour en ouvrir un autre). Les dossiers sont gardés dans une base SQLite, `~/.trackeye-osint/cases.db`, et survivent à la fermeture de l'application.
+Every scan is saved as it runs into the **current case** (picker in the **Case** view, *+ New case* button to open another one). Cases are kept in a SQLite database, `~/.trackeye-osint/cases.db`, and survive closing the application.
 
-- **Provenance de chaque élément** : ce qui a été vu, où (source + lien), par quel scan, à quelle heure (UTC), et avec quel statut : *observed* (lu sur une source), *lead* (piste calculée), *input* (tapé par vous), *legacy* (importé de l'ancien dossier du navigateur, sans provenance).
-- **Relations orientées** (cible → trouvaille), avec les observations qui les justifient. Dans **Dossier**, on peut les confirmer ou les rejeter : une raison est toujours demandée et reste dans la chronologie.
-- **Pièces jointes** : *Attach a file* garde l'original intact, identifié par son SHA-256 (deux fichiers du même nom restent distincts). Les photos analysées y sont ajoutées automatiquement.
-- **Notes** et **chronologie** complète du dossier.
-- **Export report** : rapport HTML (faits observés, hypothèses ouvertes, décisions, pièces jointes, chronologie) + **archive `.zip`** du dossier avec les fichiers originaux. Sur un autre ordinateur, *Import a case export* recrée le dossier et vérifie chaque fichier par son SHA-256 (une archive modifiée est refusée).
-- **Version expurgée** : masque au choix emails/téléphones, noms, liens, montants et noms de fichiers. Elle ne contient jamais l'image du graphe (ses libellés ne sont pas masqués), ni l'archive. Avec « noms masqués », les notes, les raisons des décisions et le nom du dossier sont retirés en entier : un nom tapé librement ne peut pas être détecté de façon fiable. Le bouton **Preview** montre exactement ce qui sera exporté.
-- L'ancien dossier gardé dans le navigateur est proposé à l'import une seule fois, dans un dossier séparé marqué *legacy*.
+- **Provenance of every item**: what was seen, where (source + link), by which scan, at what time (UTC), and with what status: *observed* (read on a source), *lead* (computed lead), *input* (typed by you), *legacy* (imported from the old browser-side case, without provenance).
+- **Directed relations** (target → finding), with the observations that support them. In **Dossier** they can be confirmed or rejected: a reason is always required and stays in the timeline.
+- **Attachments**: *Attach a file* keeps the original untouched, identified by its SHA-256 (two files with the same name stay distinct). Analysed photos are added automatically.
+- **Notes** and the case's full **timeline**.
+- **Export report**: an HTML report (observed facts, open hypotheses, decisions, attachments, timeline) + a **`.zip` archive** of the case with the original files. On another computer, *Import a case export* rebuilds the case and checks every file against its SHA-256 (an altered archive is refused).
+- **Redacted version**: hides, as chosen, emails/phones, names, links, amounts and file names. It never contains the graph image (its labels are not redacted) nor the archive. With "hide names", the notes, the reasons for decisions and the case name are removed entirely: a freely typed name cannot be detected reliably. The **Preview** button shows exactly what will be exported.
+- The old case kept in the browser is offered for import once, into a separate case marked *legacy*.
 
-## Sources communautaires
+## Community sources
 
-- **WhatsMyName** (https://github.com/WebBreacher/WhatsMyName, © Micah Hoffman et contributeurs, licence CC BY-SA 4.0) : environ 580 sites vérifiés chacun par deux marqueurs (code de réponse **et** texte de la page), donc très peu de faux positifs (zéro sur un pseudo inventé lors de nos essais). La liste est téléchargée depuis son dépôt officiel et gardée dans `~/.trackeye-osint/wmn-data.json` (mise à jour une fois par jour) ; elle n'est pas fournie avec TrackEye. Les sites que la liste signale derrière un service anti-robot ne sont pas sondés : ils sont proposés en liens à vérifier à la main.
-- **Holehe** : les sondes partent 8 par 8 ; seuls les vrais « trop de requêtes » sont réessayés plus lentement. Les sites derrière un mur anti-robot, sans réponse ou dont la sonde ne fonctionne plus sont comptés à part, jamais comme « non inscrit », et les premiers sont proposés en liens à vérifier à la main.
-- **user-scanner** : Holehe n'est plus maintenu (dernière version 2023) et beaucoup de ses sondes ne comprennent plus les sites. [user-scanner](https://github.com/kaifcodec/user-scanner), maintenu, teste l'adresse sur ~170 autres sites (formulaires d'inscription ou de connexion), 25 à la fois et en même temps que Holehe (le scan dure le temps du plus lent, pas la somme), 20 s max par site, chaque site dans son propre fil (un module bloqué ne fait plus expirer les autres), avec la même seconde passe pour les « trop de requêtes ». Ses modules « bruyants » (ceux qui feraient envoyer un email à la cible) ne sont jamais lancés. Un site trouvé par les deux outils n'est compté qu'une fois.
+- **WhatsMyName** (https://github.com/WebBreacher/WhatsMyName, © Micah Hoffman and contributors, CC BY-SA 4.0 license): about 580 sites, each checked with two markers (response code **and** page text), so very few false positives (zero on a made-up username in our tests). The list is downloaded from its official repository and kept in `~/.trackeye-osint/wmn-data.json` (updated once a day); it is not shipped with TrackEye. Sites the list flags as behind an anti-bot service are not probed: they are offered as links to check by hand.
+- **Holehe**: probes go out 8 at a time; only real "too many requests" answers are retried, more slowly. Sites behind an anti-bot wall, with no answer, or whose probe no longer works are counted separately, never as "not registered", and the first ones are offered as links to check by hand.
+- **user-scanner**: Holehe is no longer maintained (last release in 2023) and many of its probes no longer understand the sites. [user-scanner](https://github.com/kaifcodec/user-scanner), which is maintained, tests the address on ~170 more sites (sign-up or login forms), 25 at a time and alongside Holehe (the scan takes as long as the slower of the two, not the sum), 20 s max per site, each site in its own thread (a stuck module no longer makes the others time out), with the same second pass for "too many requests". Its "loud" modules (those that would make the site email the target) are never run. A site found by both tools is counted once.
 
-TrackEye ne contourne aucune protection (pas de rotation d'adresses IP, pas d'imitation de navigateur pour tromper un anti-robot, pas de résolution de captcha) : un site qui refuse les scripts est signalé comme non vérifié.
+TrackEye does not get around any protection (no IP rotation, no browser impersonation to fool an anti-bot, no captcha solving): a site that refuses scripts is reported as not checked.
 
-## Clé de recherche web (gratuite, fortement conseillée)
+## Web search key (free, strongly recommended)
 
-Google, Bing et DuckDuckGo bloquent les recherches automatiques. Sans clé, les parties « web » (mentions, dorks, recherche de personne) reviennent souvent vides et s'ouvrent à la place dans le navigateur. Avec une clé gratuite, les résultats arrivent directement dans l'application.
+Google, Bing and DuckDuckGo block automated searches. Without a key, the "web" parts (mentions, dorks, person search) often come back empty and open in the browser instead. With a free key, the results arrive directly in the application.
 
-Dans l'application : bouton **Settings** en haut, puis coller une des deux clés :
+In the application: **Settings** button at the top, then paste one of these two keys:
 
-- **Brave Search API** : https://api-dashboard.search.brave.com/register (2000 requêtes par mois gratuites)
-- **Serper.dev** (résultats Google) : https://serper.dev/signup (2500 requêtes offertes)
+- **Brave Search API**: https://api-dashboard.search.brave.com/register (2,000 free requests per month)
+- **Serper.dev** (Google results): https://serper.dev/signup (2,500 free requests)
 
-Sans clé, Instagram, Facebook, Threads, LinkedIn et Reddit sont marqués « impossible à vérifier ». Avec une clé, un pseudo coûte au plus 10 requêtes (2 par réseau, la seconde seulement si la première ne trouve rien).
+Without a key, Instagram, Facebook, Threads, LinkedIn and Reddit are marked "could not be checked". With a key, a username costs at most 10 requests (2 per network, the second only if the first finds nothing).
 
-Les clés restent sur l'ordinateur, dans `~/.trackeye-osint/config.json`.
+The keys stay on the computer, in `~/.trackeye-osint/config.json`.
 
-## Victime d'une arnaque ?
+## Scammed?
 
-1. Garder toutes les preuves : captures, pseudos, numéros, adresses de portefeuille, identifiants de transaction.
-2. Dans **Wallet**, l'adresse où l'argent est parti : si un exchange (Binance, Coinbase, Kraken…) apparaît dans le circuit, il connaît l'identité de son client.
-3. Porter plainte (branche *Report a scam* du Framework) en donnant ces éléments : seule la police peut obtenir l'identité auprès de l'exchange ou de l'opérateur.
+1. Keep every piece of evidence: screenshots, usernames, numbers, wallet addresses, transaction IDs.
+2. In **Wallet**, enter the address the money went to: if an exchange (Binance, Coinbase, Kraken…) shows up along the trail, it knows its customer's identity.
+3. File a police report (the *Report a scam* branch of the Framework) with these details: only the police can obtain the identity from the exchange or the carrier.
 
-## Sécurité, confidentialité et fiabilité
+## Security, privacy and reliability
 
-- **Serveur local verrouillé** : il n'écoute que sur 127.0.0.1, refuse tout nom d'hôte étranger (protection contre le DNS rebinding) et exige un cookie de session tiré au hasard à chaque lancement pour toutes les routes de données. Les autres sites web ne peuvent donc pas l'interroger, et les requêtes d'écriture venant d'une autre origine sont refusées.
-- **Sources sensibles désactivées par défaut** (Settings) : index de fuites et d'infostealers, sondes Holehe et user-scanner, test des adresses mail devinées. À activer seulement avec une raison légitime. Même activées, l'appli n'affiche jamais de mot de passe.
-- **Ce qui part sur Internet est visible et choisi** : le module Domain ne visite le site que si on coche *visit the site* (le site voit alors votre IP). Les avatars, captures et cartes restent des boutons tant qu'on ne les charge pas, sauf réglage contraire. Une photo n'est plus envoyée à un service de géocodage. Plus de polices ni d'icônes chargées depuis Google. La bibliothèque de cartes (Leaflet) n'est chargée qu'au moment d'afficher une carte : depuis `osint_app/web/vendor/leaflet/` si on y place `leaflet.js` et `leaflet.css` (fonctionnement 100 % local), sinon depuis unpkg, vérifiée par son empreinte.
-- **Résultats honnêtes** : « ✓ » veut dire que la page de profil a été lue, pas qu'on sait qui tient le compte. Deux moteurs qui trouvent la même page ne comptent pas comme une confirmation (même adresse, même test) : seul le pseudo lu sur la page confirme. Les candidats de Person sont des **pistes** classées, pas des identifications. Une valeur ne compte comme vue deux fois que si deux sites différents l'affichent. Une source bloquée ou limitée est signalée comme « INCOMPLETE » au lieu de passer pour un résultat vide.
-- **Crypto exacte** : montants en entiers par actif, un jeton étant identifié par son réseau et l'adresse complète de son contrat (deux jetons au même symbole ne sont jamais additionnés), identifiants de transaction complets, étiquettes d'explorateur présentées comme telles et pas comme le propriétaire.
-- **Identités probables, pas identifications** : un groupe de comptes de la Deep Search est une hypothèse avec ses indices et ses conflits, présentée comme telle dans l'interface et dans le rapport (section *Probable identities*). Les captures de preuve ont leur propre section (*Evidence captures*) et sont dans les pièces jointes avec le même SHA-256.
-- **Rapports inertes** : générés par le serveur à partir des données du dossier, sans aucun script ni chargement distant, noms uniques. Ils ne s'ouvrent que si on le demande.
+- **Locked-down local server**: it only listens on 127.0.0.1, refuses any foreign host name (protection against DNS rebinding) and requires a session cookie drawn at random at every launch for all data routes. Other websites therefore cannot query it, and write requests coming from another origin are refused.
+- **Sensitive sources off by default** (Settings): breach and infostealer indexes, Holehe and user-scanner probes, testing guessed email addresses. Turn them on only with a legitimate reason. Even when on, the app never displays a password.
+- **What goes out to the Internet is visible and chosen**: the Domain module only visits the site if *visit the site* is ticked (the site then sees your IP). Avatars, captures and maps stay as buttons until you load them, unless set otherwise. Photos are not sent to a geocoding service. No fonts or icons are loaded from Google. The map library (Leaflet) is only loaded when a map is shown: from `osint_app/web/vendor/leaflet/` if you put `leaflet.js` and `leaflet.css` there (fully local), otherwise from unpkg, checked against its hash.
+- **Honest results**: "✓" means the profile page was read, not that we know who runs the account. Two engines finding the same page do not count as a confirmation (same address, same test): only the username read on the page confirms it. Person candidates are ranked **leads**, not identifications. A value only counts as seen twice if two different sites show it. A blocked or rate-limited source is reported as "INCOMPLETE" instead of passing for an empty result.
+- **Exact crypto**: amounts as integers per asset, a token being identified by its network and the full address of its contract (two tokens with the same symbol are never added together), full transaction IDs, explorer labels shown as labels and not as the owner.
+- **Probable identities, not identifications**: a group of accounts from Deep Search is a hypothesis with its clues and conflicts, presented as such in the interface and in the report (*Probable identities* section). Evidence captures have their own section (*Evidence captures*) and are in the attachments with the same SHA-256.
+- **Inert reports**: generated by the server from the case data, with no script and no remote loading, unique names. They only open when you ask.
 
-Tests (hors réseau, bibliothèque standard) :
+Tests (offline, standard library):
 
 ```
 python -m unittest discover -s tests -v
 ```
 
-## Comment c'est construit
+## How it is built
 
 ```
-osint.py              lanceur : vérifie les dépendances, démarre le serveur, ouvre la fenêtre
-trackEye.py           l'œil ASCII (copie du projet TrackEye)
+osint.py              launcher: checks dependencies, starts the server, opens the window
+trackEye.py           the ASCII eye (copy of the TrackEye project)
 osint_app/
-  server.py           serveur HTTP local (127.0.0.1 seulement) + API JSON
-  jobs.py             chaque scan tourne dans un thread, les résultats arrivent en direct (Server-Sent Events)
-  eye.py              calcule l'œil et l'envoie à la page en flux MJPEG (30 images/s)
-  identity.py         corrélation d'identité : indices pondérés, empreinte des photos de profil, groupes, conflits, chronologie
-  idtime.py           dates de création calculées depuis les identifiants Discord, X et TikTok
-  capture.py          navigateur local en headless (profil vide) : captures de preuve et pages affichées
-  browser.py          trouve Edge, Chrome, Brave ou Chromium
-  net.py              requêtes HTTP, DNS-over-HTTPS, recherche web (Brave / Serper), extraction d'indices
-  scans/              deep (Deep Search : rebonds + corrélation + captures), indexed (Instagram, Facebook, Threads,
-                      LinkedIn, Reddit), username (Maigret + Sherlock), profiles (extracteurs), person, email (Holehe + user-scanner),
-                      phone, crypto, dorks, photo, network (domaine + IP)
-  web/                l'interface : index.html, style.css, app.js, graph.js, framework.js, fx.js
+  server.py           local HTTP server (127.0.0.1 only) + JSON API
+  jobs.py             each scan runs in a thread, results stream live (Server-Sent Events)
+  store.py            case files: SQLite database, provenance, attachments, archives
+  report.py           HTML reports, full or redacted
+  eye.py              computes the eye and streams it to the page as MJPEG (30 frames/s)
+  identity.py         identity correlation: weighted clues, profile picture hashes, groups, conflicts, timeline
+  idtime.py           creation dates computed from Discord, X and TikTok IDs
+  capture.py          local headless browser (empty profile): evidence captures and rendered pages
+  browser.py          finds Edge, Chrome, Brave or Chromium
+  net.py              HTTP requests, DNS-over-HTTPS, web search (Brave / Serper), clue extraction
+  scans/              deep (Deep Search: pivots + correlation + captures), indexed (Instagram, Facebook, Threads,
+                      LinkedIn, Reddit), username (Maigret + Sherlock + WhatsMyName), profiles (extractors), person,
+                      email (Holehe + user-scanner), phone, crypto, dorks, photo, network (domain + IP)
+  web/                the interface: index.html, style.css, app.js, graph.js, framework.js, fx.js
 ```
 
-L'interface est une page web servie en local. Rien n'est accessible depuis un autre ordinateur. Elle a besoin d'internet pour interroger les sites, et aussi pour charger les polices et la carte.
+The interface is a web page served locally. Nothing is reachable from another computer. It needs the Internet to query the sites, and to load the map.
 
-## Usage
+## Use
 
-Uniquement des sources publiques, et seulement sur des cibles qu'on a le droit d'étudier (soi-même, un exercice, une cible consentante). Ce que l'outil trouve, ce sont des pistes et pas des preuves : un compte au même pseudo n'appartient pas forcément à la même personne.
+Public sources only, and only on targets you have the right to look into (yourself, an exercise, a consenting target). What the tool finds are leads, not proof: an account with the same username does not necessarily belong to the same person.
 
-## Licence
+## License
 
 [MIT](LICENSE).
