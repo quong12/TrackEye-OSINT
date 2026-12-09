@@ -188,3 +188,6 @@ def run(job: Job, media_id: str, filename: str, opts: dict) -> None:
         {"label": "TinEye", "url": "https://tineye.com/"},
         {"label": "GeoSpy (AI geoloc)", "url": "https://geospy.ai/"},
     ])
+    job.links("Face search (upload the photo there; PimEyes needs an account for full results)", [
+        {"label": "PimEyes", "url": "https://pimeyes.com/en"},
+    ])

@@ -38,7 +38,7 @@ python osint.py --no-window    server only, the address is printed in the termin
 | **Email** | mail servers, Gravatar, GitHub accounts linked to commits, web mentions. With *sensitive sources* turned on: data breaches (breach names only), infostealer logs and the sites the address is registered on (without sending any email). **Holehe** and **user-scanner** can each be ticked on or off | DNS, Gravatar, GitHub, LeakCheck, Hudson Rock, **Holehe**, **user-scanner** |
 | **Phone** | country, line type, carrier, web mentions in every format, reverse directories by country (Norway, France, Sweden…), scam reports | libphonenumber, 1881, Tellows… |
 | **Wallet** | traces a crypto wallet: balance, history, counterparties, and above all the **exchanges** along the money trail (they are the ones the police can subpoena) | Bitcoin, Ethereum, Base, Polygon, Arbitrum, TRON (USDT) |
-| **Photo** | EXIF metadata, GPS position on a map, ELA analysis of edits | Pillow, Nominatim |
+| **Photo** | EXIF metadata, GPS position on a map, ELA analysis of edits, links to reverse image search and to **PimEyes** face search (you upload the photo on their site) | Pillow, Nominatim, PimEyes |
 | **Domain** | domain age (**warning if under a year old**), owner, certificates, tracking IDs shared with other sites, wallets and contacts published on the page, Wayback history, urlscan captures, other sites on the same server | DNS-over-HTTPS, RDAP, crt.sh, urlscan, HackerTarget |
 | **IP** | geolocation, provider, network owner, reverse DNS | ip-api.com, RDAP |
 | **Dorks** | runs every advanced query (profiles, scam reports, documents, contacts, pastebins) and sorts the results by category | search engine (see below) |
